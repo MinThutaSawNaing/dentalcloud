@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 const migration = readFileSync(fileURLToPath(new URL('./20261129141648_multi_branch_patient_access.sql', import.meta.url)), 'utf8');
 const activation = readFileSync(fileURLToPath(new URL('./20261129141655_activate_multibranch_request_auth.sql', import.meta.url)), 'utf8');
+const requestAuthGrants = readFileSync(fileURLToPath(new URL('./20261129181649_grant_multibranch_request_auth_execute.sql', import.meta.url)), 'utf8');
 
 describe('multi-branch access migration guards', () => {
   it('keeps patient identity clinic-wide and encounters branch-owned', () => {
@@ -36,5 +37,11 @@ describe('multi-branch access migration guards', () => {
     expect(activation).toContain("ALTER ROLE authenticator SET pgrst.db_pre_request = 'private_auth.prepare_request'");
     expect(activation).toContain("NOTIFY pgrst, 'reload config'");
     expect(activation).toContain('COMMIT;');
+  });
+
+  it('grants request-auth execution to every PostgREST request role', () => {
+    expect(requestAuthGrants).toContain('GRANT EXECUTE ON FUNCTION private_auth.prepare_request()');
+    expect(requestAuthGrants).toContain('TO anon, authenticated, service_role');
+    expect(requestAuthGrants).toContain("NOTIFY pgrst, 'reload config'");
   });
 });
