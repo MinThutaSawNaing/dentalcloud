@@ -30,13 +30,13 @@ const expectNoHistory = (source: ReturnType<typeof makeSource>) => {
 afterEach(() => vi.useRealTimers());
 
 describe('loadStaffStartup', () => {
-  it.each(['branch-1', 'branch-2'])('requests only the first 100 patients and scopes every read to %s', async (branch) => {
+  it.each(['branch-1', 'branch-2'])('loads the first 100 clinic-wide patients and scopes operational reads to %s', async (branch) => {
     const source = makeSource();
     const patients = Array.from({ length: 100 }, (_, index) => ({ id: `patient-${index}` })) as Awaited<ReturnType<StaffStartupSource['patients']['getPage']>>;
     source.patients.getPage.mockResolvedValue(patients);
     const result = await loadStaffStartup(source, branch, new Date(2026, 7, 5, 23, 30));
 
-    expect(source.patients.getPage).toHaveBeenCalledExactlyOnceWith(branch, 0, 100);
+    expect(source.patients.getPage).toHaveBeenCalledExactlyOnceWith(undefined, 0, 100);
     expect(source.appointments.getAll).toHaveBeenCalledExactlyOnceWith(branch, {
       dateFrom: '2026-08-05', dateTo: '2026-08-06', throwOnError: true
     });

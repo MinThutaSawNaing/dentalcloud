@@ -18,17 +18,16 @@ export const loadPatientDashboard = async (
 ) => {
   if (!patientId) throw new Error('No patient session found');
 
-  // Older sessions may not carry a branch. Retain their existing lookup fallback,
-  // but never load the clinic directory for a normal branch-scoped session.
-  const patient = sessionLocationId
-    ? await source.patients.getById(patientId, sessionLocationId)
-    : (await source.patients.getAll()).find((row) => row.id === patientId);
+  // The server resolves the patient's own row; registration branch is provenance,
+  // not an access boundary for the patient portal.
+  void sessionLocationId;
+  const patient = await source.patients.getById(patientId);
   if (!patient) throw new Error('Patient data not found');
 
   // Once the profile supplies the authoritative branch, every independent read
   // can run together. Receipt configuration must not delay starting clinical reads.
   const [appointments, treatmentRecords, patientFiles, doctors, treatmentTypes, receiptConfiguration] = await Promise.all([
-    source.appointments.getAll(patient.location_id, { patientId, throwOnError: true }),
+    source.appointments.getAll(undefined, { patientId, throwOnError: true }),
     source.treatments.getHistory(patientId),
     source.files.list(patientId).catch((error) => {
       console.error('Failed to fetch patient files:', error);

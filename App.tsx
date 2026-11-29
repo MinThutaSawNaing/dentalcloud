@@ -437,6 +437,10 @@ const App: React.FC = () => {
   const [patients, setPatients] = useState<Patient[]>([]);
   const [patientsBackgroundLoading, setPatientsBackgroundLoading] = useState(false);
   const [patientSearchResults, setPatientSearchResults] = useState<Patient[] | null>(null);
+  const [appointmentPatientSearchResults, setAppointmentPatientSearchResults] = useState<Patient[]>([]);
+  const [appointmentPatientSearching, setAppointmentPatientSearching] = useState(false);
+  const appointmentPatientSearchRequestRef = useRef(0);
+  const appointmentPatientSearchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [patientSearching, setPatientSearching] = useState(false);
   const patientSearchRequestRef = useRef(0);
   const patientSearchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1163,28 +1167,22 @@ const App: React.FC = () => {
     () => getTownshipsForCity(newPatientData.city || '').map((township) => ({ value: township, label: township })),
     [newPatientData.city]
   );
-  const branchScopedAppointmentPatients = useMemo(() => {
-    const appointmentLocationId = (newAppointmentData.location_id || '').trim() || currentLocationId;
-    const scopedPatients = appointmentLocationId
-      ? patients.filter((patient) => patient.location_id === appointmentLocationId)
-      : patients;
-
-    return [...scopedPatients].sort((a, b) => {
-      const nameCompare = (a.name || '').localeCompare(b.name || '');
-      if (nameCompare !== 0) return nameCompare;
-      return (a.phone || '').localeCompare(b.phone || '');
-    });
-  }, [patients, currentLocationId, newAppointmentData.location_id]);
-  const appointmentPatientOptions = useMemo(
-    () =>
-      branchScopedAppointmentPatients.map((patient) => ({
+  const appointmentPatientOptions = useMemo(() => {
+    const selectedId = newAppointmentData.patient_id;
+    const available = [...patients, ...appointmentPatientSearchResults];
+    if (selectedId && !available.some((patient) => patient.id === selectedId)) {
+      const appointmentPatient = appointments.find((appointment) => appointment.patient_id === selectedId);
+      if (appointmentPatient) available.push({ id: selectedId, name: 'Selected patient', location_id: appointmentPatient.location_id } as Patient);
+    }
+    const unique = [...new Map(available.map((patient) => [patient.id, patient])).values()];
+    return unique.sort((a, b) => (a.name || '').localeCompare(b.name || '')).map((patient) => {
+      const branchName = locations.find((location) => location.id === patient.location_id)?.name;
+      return {
         value: patient.id,
-        label: patient.phone?.trim()
-          ? `${patient.name} - ${patient.phone.trim()}`
-          : patient.name
-      })),
-    [branchScopedAppointmentPatients]
-  );
+        label: `${patient.name}${patient.phone?.trim() ? ` - ${patient.phone.trim()}` : ''}${branchName ? ` (${branchName})` : ''}`
+      };
+    });
+  }, [patients, appointmentPatientSearchResults, newAppointmentData.patient_id, appointments, locations]);
   const recentDoctorByPatientId = useMemo(() => {
     const latestCompletedByPatient = new Map<string, { doctorId: string; score: number }>();
     const latestAnyByPatient = new Map<string, { doctorId: string; score: number }>();
@@ -1305,6 +1303,14 @@ const App: React.FC = () => {
     restoredStartupViewRef.current = null;
     setShowPaymentModal(false);
     setShowTreatmentSelection(false);
+    setShowReceipt(false);
+    setShowReceiptPrompt(false);
+    setReceiptViewerPatient(null);
+    setActivePaymentReceiptSnapshot(null);
+    setSelectedTreatmentsForReceipt([]);
+    setSelectedMedicineSalesForReceipt([]);
+    setLastPaymentAmount(0);
+    setLastPaymentRecord(null);
     initialDataFetchRequestRef.current += 1;
     historyRequestRef.current += 1;
     lazyViewRequestRef.current += 1;
@@ -1663,68 +1669,11 @@ const App: React.FC = () => {
 
     refreshSharedAppSettings();
 
-    const settingsChannel = supabase
-      .channel(`app-settings-shared-preferences-${Date.now()}`)
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'app_settings' },
-        (payload) => {
-          const row = payload.new as {
-            hover_theme?: unknown;
-            receipt_header_title?: unknown;
-            currency_unit?: unknown;
-            receipt_size?: unknown;
-            clinical_fee_enabled?: unknown;
-            clinical_fee_amount?: unknown;
-            clinical_fee_new_patient_amount?: unknown;
-            clinical_fee_returning_patient_amount?: unknown;
-            auto_onp_patient_type_enabled?: unknown;
-            auto_opt_patient_type_enabled?: unknown;
-          } | null;
-          const nextTheme = row?.hover_theme;
-          if (isHoverTheme(nextTheme)) {
-            setHoverTheme(nextTheme);
-          }
-          if (typeof row?.receipt_header_title === 'string' || row?.receipt_header_title === null) {
-            setReceiptHeaderTitle(typeof row.receipt_header_title === 'string' ? row.receipt_header_title.trim() : '');
-          }
-          if (row?.currency_unit === 'USD' || row?.currency_unit === 'MMK') {
-            setCurrency(row.currency_unit);
-          }
-          if (row?.receipt_size === 'A4' || row?.receipt_size === 'THERMAL_55MM' || row?.receipt_size === 'THERMAL_80MM') {
-            setReceiptSize(row.receipt_size);
-          }
-          if (typeof row?.clinical_fee_enabled === 'boolean') {
-            setClinicalFeeEnabled(row.clinical_fee_enabled);
-          }
-          const nextNewPatientAmount = Number(
-            row?.clinical_fee_new_patient_amount ?? row?.clinical_fee_amount
-          );
-          if (Number.isFinite(nextNewPatientAmount)) {
-            setClinicalFeeNewPatientAmount(Math.max(0, nextNewPatientAmount));
-          }
-          const nextReturningPatientAmount = Number(
-            row?.clinical_fee_returning_patient_amount ?? row?.clinical_fee_amount
-          );
-          if (Number.isFinite(nextReturningPatientAmount)) {
-            setClinicalFeeReturningPatientAmount(Math.max(0, nextReturningPatientAmount));
-          }
-          if (typeof row?.auto_onp_patient_type_enabled === 'boolean') {
-            setAutoOnpPatientTypeEnabled(row.auto_onp_patient_type_enabled);
-          }
-          if (typeof row?.auto_opt_patient_type_enabled === 'boolean') {
-            setAutoOptPatientTypeEnabled(row.auto_opt_patient_type_enabled);
-          }
-        }
-      )
-      .subscribe();
-
     const fallbackPoll = window.setInterval(refreshSharedAppSettings, 10000);
 
     return () => {
       mounted = false;
       window.clearInterval(fallbackPoll);
-      supabase.removeChannel(settingsChannel);
     };
   }, [isAuthenticated]);
 
@@ -1765,28 +1714,17 @@ const App: React.FC = () => {
     }
   };
 
-  const handleLogout = async () => {
+  const handleLogout = () => {
     if (isLoggingOut) return;
 
     setIsLoggingOut(true);
+    void auth.logout().catch((error: any) => {
+      console.warn('Unable to complete server logout cleanup:', error);
+    });
 
-    try {
-      await auth.logout();
-    } catch (error: any) {
-      setToast({
-        show: true,
-        message: error?.message || 'Failed to log out cleanly.',
-        type: 'error'
-      });
-      setIsLoggingOut(false);
-      return;
-    }
-
-    // Old logout cleanup must not clear a login completed while revocation ran.
-    if (auth.getSession()) {
-      setIsLoggingOut(false);
-      return;
-    }
+    // Local session detachment happens synchronously; do not keep protected UI
+    // and receipt state visible while best-effort server cleanup is running.
+    if (auth.getSession()) return;
     treatmentHistoryRequestRef.current += 1;
     medicineHistoryRequestRef.current += 1;
     paymentHistoryRequestRef.current += 1;
@@ -1940,7 +1878,7 @@ const App: React.FC = () => {
     const assistantLocationId = queryLocationId;
 
     const [patData, aptData, docData, typeData, recordsData, medData, expenseData, salesData, paymentData] = await Promise.all([
-      api.patients.getAll(assistantLocationId, { throwOnError: true }),
+      api.patients.getAll(undefined, { throwOnError: true }),
       api.appointments.getAll(assistantLocationId, { throwOnError: true }),
       api.doctors.getAll(assistantLocationId, { throwOnError: true }),
       api.treatments.getTypes(assistantLocationId, { throwOnError: true }),
@@ -2343,7 +2281,7 @@ const App: React.FC = () => {
               try {
                 for (let offset = PATIENTS_INITIAL_LOAD_SIZE; ; offset += SUPABASE_PAGE_SIZE_BATCH) {
                   if (requestId !== initialDataFetchRequestRef.current) return;
-                  const batch = await api.patients.getPage(locId, offset, SUPABASE_PAGE_SIZE_BATCH);
+                  const batch = await api.patients.getPage(undefined, offset, SUPABASE_PAGE_SIZE_BATCH);
                   if (requestId !== initialDataFetchRequestRef.current) return;
                   setPatients((previous) => mergePatientsById(previous, batch));
                   if (batch.length < SUPABASE_PAGE_SIZE_BATCH) break;
@@ -2374,9 +2312,7 @@ const App: React.FC = () => {
           ? Promise.all(doctorQueryLocationIds.map((locationId) => api.appointments.getAll(locationId, { doctorId: sessionDoctorId || undefined, throwOnError: true }))).then((groups) => groups.flat())
           : api.appointments.getAll(doctorQueryLocationIds[0], { doctorId: sessionDoctorId || undefined, throwOnError: true });
         const isDoctorSession = session?.role === 'doctor' && !!session?.doctor_id;
-        const patientInitialPromise = isDoctorMultiBranchSession
-          ? Promise.all(doctorQueryLocationIds.map((locationId) => safeLoad(`Patients for doctor branch ${locationId}`, api.patients.getAll(locationId), []))).then((groups) => groups.flat())
-          : isDoctorSession ? api.patients.getAll(doctorQueryLocationIds[0], { throwOnError: true }) : api.patients.getPage(locId, 0, PATIENTS_INITIAL_LOAD_SIZE);
+        const patientInitialPromise = api.patients.getAll(undefined, { throwOnError: true });
         const supportingTasks = [
           { points: 5, promise: activeSessionDoctor ? Promise.resolve([activeSessionDoctor]) : safeLoad('Doctors', api.doctors.getAll(locId), []) },
           { points: 8, promise: safeLoad('Treatment types', api.treatments.getTypes(locId), []) },
@@ -2417,7 +2353,7 @@ const App: React.FC = () => {
             try {
               for (let offset = PATIENTS_INITIAL_LOAD_SIZE; ; offset += SUPABASE_PAGE_SIZE_BATCH) {
                 if (requestId !== initialDataFetchRequestRef.current) return;
-                const batch = await api.patients.getPage(locId, offset, SUPABASE_PAGE_SIZE_BATCH);
+                const batch = await api.patients.getPage(undefined, offset, SUPABASE_PAGE_SIZE_BATCH);
                 if (requestId !== initialDataFetchRequestRef.current) return;
                 const done = batch.length < SUPABASE_PAGE_SIZE_BATCH;
                 setPatients((previous) => mergePatientsById(previous, batch));
@@ -2632,15 +2568,13 @@ const App: React.FC = () => {
     const requestId = ++patientSearchRequestRef.current;
     setPatientSearching(true);
     patientSearchDebounceRef.current = setTimeout(() => {
-      const searchLocationId = currentLocationId;
-
       if (!term.trim()) {
         setPatientSearchResults(null);
         setPatientSearching(false);
         return;
       }
 
-      api.patients.search(searchLocationId, term)
+      api.patients.search(term)
         .then((matches) => {
           if (requestId !== patientSearchRequestRef.current) return;
           setPatientSearchResults(matches);
@@ -2663,14 +2597,41 @@ const App: React.FC = () => {
           }
         });
     }, 300);
-  }, [currentLocationId]);
+  }, []);
+
+  const handleAppointmentPatientSearch = useCallback((term: string) => {
+    if (appointmentPatientSearchDebounceRef.current) clearTimeout(appointmentPatientSearchDebounceRef.current);
+    const requestId = ++appointmentPatientSearchRequestRef.current;
+    if (!term.trim()) {
+      setAppointmentPatientSearchResults([]);
+      setAppointmentPatientSearching(false);
+      return;
+    }
+    setAppointmentPatientSearching(true);
+    appointmentPatientSearchDebounceRef.current = setTimeout(() => {
+      api.patients.search(term)
+        .then((matches) => {
+          if (requestId !== appointmentPatientSearchRequestRef.current) return;
+          setAppointmentPatientSearchResults(matches);
+          setPatients((previous) => mergePatientsById(previous, matches));
+        })
+        .catch((err: any) => {
+          if (requestId !== appointmentPatientSearchRequestRef.current) return;
+          setAppointmentPatientSearchResults([]);
+          setToast({ message: err?.message || 'Patient search failed. Please try again.', type: 'error', show: true });
+        })
+        .finally(() => {
+          if (requestId === appointmentPatientSearchRequestRef.current) setAppointmentPatientSearching(false);
+        });
+    }, 250);
+  }, []);
 
   useEffect(() => {
-    patientSearchRequestRef.current += 1;
-    if (patientSearchDebounceRef.current) clearTimeout(patientSearchDebounceRef.current);
-    setPatientSearchResults(null);
-    setPatientSearching(false);
-  }, [currentLocationId]);
+    appointmentPatientSearchRequestRef.current += 1;
+    if (appointmentPatientSearchDebounceRef.current) clearTimeout(appointmentPatientSearchDebounceRef.current);
+    setAppointmentPatientSearchResults([]);
+    setAppointmentPatientSearching(false);
+  }, [showAppointmentModal, appointmentPatientMode]);
 
   const buildDailyReportEmailBody = async (task: ScheduledTask) => {
     const locationId = task.location_id || currentLocationId || undefined;
@@ -2962,9 +2923,8 @@ const App: React.FC = () => {
         setGlobalRecords(records);
         setGlobalRecordsReady(true);
       } else if (view === 'inventory' || view === 'finance') {
-        if (isCurrent() && view === 'finance' && selectedPatient) {
-          if (selectedPatient.location_id && selectedPatient.location_id !== scope) handleClosePatient();
-          else handlePatientSelect(selectedPatient, { preserveDraft: true });
+        if (view === 'finance' && selectedPatient) {
+          handlePatientSelect(selectedPatient, { preserveDraft: true });
         }
         const [medicineData, topSelling] = await cached(() => Promise.all([
           api.medicines.getAll(scope, { throwOnError: true }),
@@ -2998,7 +2958,7 @@ const App: React.FC = () => {
       } else if (view === 'ai-assistant') {
         const queryScope = restrictedScope || scope;
         const [patients, appointments, doctors, types, records, medicines, expenses, sales, payments] = await cached(() => Promise.all([
-          api.patients.getAll(queryScope, { throwOnError: true }),
+          api.patients.getAll(undefined, { throwOnError: true }),
           api.appointments.getAll(queryScope, { throwOnError: true }),
           api.doctors.getAll(queryScope, { throwOnError: true }),
           api.treatments.getTypes(queryScope, { throwOnError: true }),
@@ -3025,7 +2985,7 @@ const App: React.FC = () => {
         setUsers(rows);
       } else if (view === 'patients') {
         const reusedPage = dataCache.get<Patient[]>(cacheKey) !== null;
-        const page = await cached(() => api.patients.getPage(scope, 0, PATIENTS_INITIAL_LOAD_SIZE));
+        const page = await cached(() => api.patients.getPage(undefined, 0, PATIENTS_INITIAL_LOAD_SIZE));
         if (!isCurrent()) return;
         // Existing rows may include local edits or subsequent pages; do not overwrite them on re-entry.
         setPatients((previous) => isCurrent() ? (reusedPage
@@ -3272,10 +3232,10 @@ const App: React.FC = () => {
 
     const locationId = patient.location_id || currentLocationId;
     if (leanStaffStartup) {
-      void api.patients.getById(patient.id, locationId)
+      void api.patients.getById(patient.id)
         .then((freshPatient) => {
           if (requestId !== treatmentHistoryRequestRef.current) return;
-          if (!freshPatient) throw new Error('Patient is no longer available in this branch.');
+          if (!freshPatient) throw new Error('Patient is no longer available.');
           const updated = { ...patient, ...freshPatient };
           setSelectedPatient(updated);
           setPatients((previous) => mergePatientsById(previous.map((row) => row.id === updated.id ? updated : row), [updated]));
@@ -3303,21 +3263,19 @@ const App: React.FC = () => {
         setTreatmentHistoryLoading(false);
       });
 
-    if (leanStaffStartup) {
-      void api.appointments.getAll(locationId, { patientId: patient.id, throwOnError: true })
-        .then((rows) => {
-          if (requestId !== treatmentHistoryRequestRef.current) return;
-          setPatientAppointments(rows);
-          setPatientAppointmentsLoading(false);
-        })
-        .catch((err: any) => {
-          if (requestId !== treatmentHistoryRequestRef.current) return;
-          setPatientAppointmentsError(err?.message || 'Could not load patient appointments. Reopen this patient to retry.');
-          setPatientAppointmentsLoading(false);
-        });
-    }
+    void api.appointments.getAll(undefined, { patientId: patient.id, throwOnError: true })
+      .then((rows) => {
+        if (requestId !== treatmentHistoryRequestRef.current) return;
+        setPatientAppointments(rows);
+        setPatientAppointmentsLoading(false);
+      })
+      .catch((err: any) => {
+        if (requestId !== treatmentHistoryRequestRef.current) return;
+        setPatientAppointmentsError(err?.message || 'Could not load patient appointments. Reopen this patient to retry.');
+        setPatientAppointmentsLoading(false);
+      });
 
-    void api.medicines.getSales(locationId, patient.id, { throwOnError: true })
+    void api.medicines.getSales(undefined, patient.id, { throwOnError: true })
       .then((patientSales) => {
         if (medicineRequestId !== medicineHistoryRequestRef.current) return;
         setPatientMedicineSales(patientSales);
@@ -3331,7 +3289,7 @@ const App: React.FC = () => {
       });
 
     if (canViewPayments) {
-      void api.finance.getPayments(locationId, { patientId: patient.id })
+      void api.finance.getPayments(undefined, { patientId: patient.id })
         .then((payments) => {
           if (paymentRequestId !== paymentHistoryRequestRef.current) return;
           setPatientPaymentRecords(leanStaffStartup ? mergeLegacyPaymentRecords(payments, locationId, patient.id) : payments);
@@ -3346,7 +3304,7 @@ const App: React.FC = () => {
         });
     }
 
-    void api.loyalty.getTransactions(patient.id, locationId)
+    void api.loyalty.getTransactions(patient.id)
       .then((transactions) => {
         if (requestId !== treatmentHistoryRequestRef.current) return;
         setLoyaltyTransactions(transactions);
@@ -4687,7 +4645,7 @@ const App: React.FC = () => {
         ? { ...previous, balance: latestResponse?.new_balance ?? previous.balance } : previous);
       // Classification may have changed inside the visit transaction. Do not turn
       // a failed refresh into a failed treatment, or overwrite a newer selection.
-      void api.patients.getById(selectedPatient.id, currentLocationId).then(patient => {
+      void api.patients.getById(selectedPatient.id).then(patient => {
         if (!patient) return;
         setSelectedPatient(previous => previous?.id === patient.id ? { ...previous, patient_type: patient.patient_type } : previous);
         setPatients(previous => previous.map(row => row.id === patient.id ? { ...row, patient_type: patient.patient_type } : row));
@@ -4891,7 +4849,7 @@ const App: React.FC = () => {
         setPatientMedicineHistoryError(null);
         try {
           const refreshedPatientSales = await api.medicines.getSales(
-            salePatient.location_id || saleLocationId,
+            undefined,
             salePatient.id,
             { throwOnError: true }
           );
@@ -4923,7 +4881,7 @@ const App: React.FC = () => {
         if (salePatientRequestId === medicineHistoryRequestRef.current) {
           try {
             const [refreshedPatientSales, balanceResult] = await Promise.all([
-              api.medicines.getSales(salePatient.location_id || saleLocationId, salePatient.id, { throwOnError: true }),
+              api.medicines.getSales(undefined, salePatient.id, { throwOnError: true }),
               supabase.from('patients').select('balance').eq('id', salePatient.id).single()
             ]);
             if (salePatientRequestId === medicineHistoryRequestRef.current) {
@@ -4969,6 +4927,8 @@ const App: React.FC = () => {
     setIsSubmitting(true);
     try {
       const session = auth.getSession();
+      const collectionLocationId = currentLocationId;
+      if (!collectionLocationId) throw new Error('Select the branch collecting this payment.');
       const paymentDate = toLocalISODate(new Date());
       const submissionKey = paymentSubmissionKeyRef.current || createPaymentSubmissionKey();
       paymentSubmissionKeyRef.current = submissionKey;
@@ -4986,13 +4946,12 @@ const App: React.FC = () => {
         selectedPaymentTreatments.length > 0
           ? api.treatments.getHistory(selectedPatient.id, { includeCommissionEntries: false })
           : Promise.resolve([] as ClinicalRecord[]),
-        getReceiptIdentityForLocation(selectedPatient.location_id || currentLocationId)
+        getReceiptIdentityForLocation(collectionLocationId)
       ]);
       const authoritativePaymentTreatments = validateAuthoritativePaymentTreatments(
         selectedPaymentTreatments,
         authoritativeTreatmentHistory,
-        selectedPatient.id,
-        selectedPatient.location_id || currentLocationId
+        selectedPatient.id
       );
       const provisionalReceiptSnapshot = buildPaymentReceiptSnapshot({
         patient: selectedPatient,
@@ -5013,6 +4972,7 @@ const App: React.FC = () => {
       });
       const res = await api.finance.processPayment({
         patientId: selectedPatient.id,
+        locationId: collectionLocationId,
         amount: paymentAmountTendered,
         paymentMethod: getPaymentHeaderMethod(effectivePaymentAllocations),
         allocations: effectivePaymentAllocations,
@@ -5064,7 +5024,7 @@ const App: React.FC = () => {
       }
 
       const shouldIncludeInCurrentScope =
-        dashboardLocationId === ALL_BRANCHES_VALUE || dashboardLocationId === selectedPatient.location_id;
+        dashboardLocationId === ALL_BRANCHES_VALUE || dashboardLocationId === collectionLocationId;
       if (shouldIncludeInCurrentScope) {
         setDashboardPayments((prev) => [paymentRecord, ...prev]);
       }
@@ -5155,10 +5115,8 @@ const App: React.FC = () => {
 
   const resolveAppointmentPatient = async (appointment: Appointment) => {
     const cached = patients.find((item) => item.id === appointment.patient_id);
-    if (cached || !leanStaffStartup || !appointment.patient_id) return cached;
-    const scope = currentLocationId;
-    const patient = await api.patients.getById(appointment.patient_id, scope);
-    if (scope !== currentLocationIdRef.current) return null;
+    if (cached || !appointment.patient_id) return cached;
+    const patient = await api.patients.getById(appointment.patient_id);
     if (patient) setPatients((previous) => mergePatientsById(previous, [patient]));
     return patient;
   };
@@ -5241,7 +5199,7 @@ const App: React.FC = () => {
   const handleTreatmentSelectionConfirm = async (selectedTreatments: ClinicalRecord[], selectedMedicines: MedicineSale[]) => {
     if (!selectedPatient) return;
     try {
-      const identity = await getReceiptIdentityForLocation(selectedPatient.location_id || currentLocationId);
+      const identity = await getReceiptIdentityForLocation(currentLocationId || selectedPatient.location_id);
       setSelectedTreatmentsForReceipt(selectedTreatments);
       setSelectedMedicineSalesForReceipt(selectedMedicines);
       setReceiptViewerPatient(selectedPatient);
@@ -5454,6 +5412,12 @@ const App: React.FC = () => {
   const currentDoctorLocationIds = currentDoctor
     ? Array.from(new Set([...(currentDoctor.location_ids || []), currentDoctor.location_id].filter(Boolean)))
     : [];
+  const restrictedAppointmentLocationId = isDoctor ? '' : getSessionRestrictedLocationId(session);
+  const appointmentLocationOptions = isDoctor
+    ? locations.filter((location) => currentDoctorLocationIds.includes(location.id))
+    : restrictedAppointmentLocationId
+      ? locations.filter((location) => location.id === restrictedAppointmentLocationId)
+      : locations;
   const shouldShowAdminBadge = isAdmin && currentUser.trim().toLowerCase() !== 'admin';
   const isWorkspaceView = currentView === 'ai-assistant' || currentView === 'messaging' || currentView === 'patients' || currentView === 'appointments';
   const assistantDataReady = !leanStaffStartup || (startupScope === currentLocationId
@@ -5690,7 +5654,7 @@ const App: React.FC = () => {
                     const key = `navigation:${getClinicCacheScope()}:recalls:${queryScope || 'all'}`;
                     return dataCache.getOrLoad(key, async () => {
                       const [patients, appointments] = await Promise.all([
-                        api.patients.getAll(queryScope, { throwOnError: true }),
+                        api.patients.getAll(undefined, { throwOnError: true }),
                         api.appointments.getAll(queryScope, { throwOnError: true })
                       ]);
                       return { patients, appointments };
@@ -5758,6 +5722,7 @@ const App: React.FC = () => {
               )
             )}
             {currentView === 'patients' && canAccessView('patients') && <PatientsView 
+                activeLocationId={currentLocationId || undefined}
                 patients={patients} 
                 patientTypes={patientTypes}
                 locations={locations}
@@ -5800,7 +5765,7 @@ const App: React.FC = () => {
                 }}
                 onExportPDF={async () => {
                    const [freshPatients, freshTreatmentRecords] = await Promise.all([
-                     api.patients.getAll(currentLocationId || undefined),
+                     api.patients.getAll(undefined),
                      api.treatments.getAllRecords(currentLocationId || undefined)
                    ]);
                    const { exportPatientsToPDF } = await import('./utils/pdfExport');
@@ -5808,7 +5773,7 @@ const App: React.FC = () => {
                 }}
                 onExportExcel={async () => {
                    const [freshPatients, freshTreatmentRecords] = await Promise.all([
-                     api.patients.getAll(currentLocationId || undefined),
+                     api.patients.getAll(undefined),
                      api.treatments.getAllRecords(currentLocationId || undefined)
                    ]);
                    const { exportPatientsToExcel } = await import('./utils/excelExport');
@@ -5816,8 +5781,9 @@ const App: React.FC = () => {
                 }}
                 onUpdatePatient={async (id, data) => {
                   try {
-                    await api.patients.update(id, data);
-                    fetchInitialData(currentLocationId || undefined);
+                    const updatedPatient = await api.patients.update(id, data);
+                    setPatients((previous) => mergePatientsById(previous, [updatedPatient]));
+                    setSelectedPatient((previous) => previous?.id === id ? { ...previous, ...updatedPatient } : previous);
                     alert('Patient profile updated successfully!');
                   } catch (err: any) {
                     if (err?.message?.includes('Cannot transfer branch: Patient has existing records')) {
@@ -6170,12 +6136,9 @@ const App: React.FC = () => {
                 onRedeemPoints={handleRedeemPoints}
                 onUpdatePatient={async (id, data) => {
                   try {
-                    await api.patients.update(id, data);
-                    fetchInitialData(currentLocationId || undefined);
-                    // update selectedPatient to reflect changes
-                    const updated = await api.patients.getAll(currentLocationId || undefined);
-                    const p = updated.find(x => x.id === id);
-                    setSelectedPatient(p || null);
+                    const updatedPatient = await api.patients.update(id, data);
+                    setPatients((previous) => mergePatientsById(previous, [updatedPatient]));
+                    setSelectedPatient((previous) => previous?.id === id ? { ...previous, ...updatedPatient } : previous);
                   } catch (err: any) {
                     alert('Error: ' + err.message);
                   }
@@ -6508,8 +6471,10 @@ const App: React.FC = () => {
                   value={newAppointmentData.patient_id || ''}
                   onChange={handleAppointmentPatientChange}
                   options={appointmentPatientOptions}
-                  placeholder="Search patient by name or phone"
-                  emptyMessage="No patients found for this branch"
+                  onSearchChange={handleAppointmentPatientSearch}
+                  loading={appointmentPatientSearching}
+                  placeholder="Search all clinic patients by name or phone"
+                  emptyMessage="No matching clinic patients"
                 />
               </div>
             ) : (
@@ -6759,7 +6724,7 @@ const App: React.FC = () => {
                   onChange={(e: any) => setNewAppointmentData({ ...newAppointmentData, location_id: e.target.value })}
                 >
                   <option value="">Select a branch...</option>
-                  {locations.map((loc) => (
+                  {appointmentLocationOptions.map((loc) => (
                     <option key={loc.id} value={loc.id}>{loc.name}</option>
                   ))}
                 </select>

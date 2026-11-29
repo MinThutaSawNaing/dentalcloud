@@ -3,7 +3,7 @@ import { hashPassword, verifyPassword } from '../_shared/passwords.ts';
 const base = Deno.env.get('SUPABASE_URL')!;
 const key = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
 const restBase = Deno.env.get('AUTH_REHEARSAL_REST_URL') || `${base}/rest/v1`;
-const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'authorization,apikey,content-type,x-client-info' };
+const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'authorization,apikey,content-type,x-client-info,x-dental-session' };
 const safeColumns: Record<string,string> = {
   users: 'id,location_id,username,role,allowed_tabs,doctor_id,created_at,updated_at',
   doctors: 'id,location_id,name,email,phone,specialization,commission_percentage,commission_per_visit,commission_type,created_at',
@@ -77,7 +77,7 @@ Deno.serve(async req => {
     if(raw.length>65536) return reply({error:'Request too large'},413);
     const b=JSON.parse(raw);
     const action=String(b.action || '');
-    if(!['validate','logout'].includes(action) && (!await rpc('secure_auth_ready',{}) || !await rpc('secure_auth_converted',{}))) {
+    if(!['validate','logout','staff-presence-clear'].includes(action) && (!await rpc('secure_auth_ready',{}) || !await rpc('secure_auth_converted',{}))) {
       return reply({error:'Secure login upgrade is in progress. Please try again shortly.'},503);
     }
     const identity=username(b.identifier || b.email || '');
@@ -152,6 +152,15 @@ Deno.serve(async req => {
     }
     if(action==='validate') return reply({session:await session(b.token)});
     if(action==='logout') { await rpc('secure_auth_revoke',{p_token:String(b.token || '')}); return reply({success:true}); }
+    if(action==='staff-presence-clear') {
+      const actor=await session(b.token);
+      const sessionId=String(b.sessionId || '');
+      if(!actor || actor.kind!=='staff' || !sessionId) return reply({error:'Sign in required'},401);
+      const existing=await rows('active_staff_sessions',`select=user_id&session_id=${eq(sessionId)}`);
+      if(existing.length && existing[0].user_id!==actor.id) return reply({error:'Permission denied'},403);
+      await rpc('clear_active_staff_session_presence',{p_session_id:sessionId});
+      return reply({success:true});
+    }
 
     if(['signup','resend','reset-request','verify-signup','reset-complete'].includes(action)) {
       const address=email(b.email);

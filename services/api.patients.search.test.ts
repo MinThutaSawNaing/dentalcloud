@@ -40,38 +40,28 @@ describe('patients.search', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
   });
 
-  it('builds an OR query across name, phone, email and patient_unique_id with location scoping', async () => {
-    await api.patients.search('loc-123', 'aung', 100);
+  it('builds a clinic-wide OR query across name, phone, email and patient_unique_id', async () => {
+    await api.patients.search('aung', 100);
 
     expect(supabaseMock.from).toHaveBeenCalledWith('patients');
     const query = supabaseMock.queries[0];
-    expect(query.eq).toHaveBeenCalledWith('location_id', 'loc-123');
+    expect(query.eq).not.toHaveBeenCalled();
     expect(query.or).toHaveBeenCalledWith(
-      'name.ilike.%aung%,phone.ilike.%aung%,email.ilike.%aung%,patient_unique_id.ilike.%aung%',
-      { foreignTable: 'patients' }
+      'name.ilike.%aung%,phone.ilike.%aung%,email.ilike.%aung%,patient_unique_id.ilike.%aung%'
     );
     expect(query.range).toHaveBeenCalledWith(0, 99);
   });
 
   it('escapes LIKE wildcards in the search term', async () => {
-    await api.patients.search(undefined, '50%_off', 100);
+    await api.patients.search('50%_off', 100);
     const query = supabaseMock.queries[0];
     expect(query.or).toHaveBeenCalledWith(
       'name.ilike.%50\\%\\_off%,phone.ilike.%50\\%\\_off%,email.ilike.%50\\%\\_off%,patient_unique_id.ilike.%50\\%\\_off%'
     );
   });
 
-  it('skips the location filter when no location is provided', async () => {
-    await api.patients.search(undefined, 'mg', 100);
-    const query = supabaseMock.queries[0];
-    expect(query.eq).not.toHaveBeenCalled();
-    expect(query.or).toHaveBeenCalledWith(
-      'name.ilike.%mg%,phone.ilike.%mg%,email.ilike.%mg%,patient_unique_id.ilike.%mg%'
-    );
-  });
-
   it('returns an empty array for a blank term without querying', async () => {
-    const result = await api.patients.search('loc-123', '   ');
+    const result = await api.patients.search('   ');
     expect(result).toEqual([]);
     expect(supabaseMock.from).not.toHaveBeenCalled();
   });

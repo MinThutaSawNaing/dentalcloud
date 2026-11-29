@@ -3,7 +3,6 @@ import { Check, CheckCheck, Inbox, MessageCircle, Plus, Search, Send, User } fro
 import { Conversation, Message, Patient } from '../types';
 import { api } from '../services/api';
 import { auth } from '../services/auth';
-import { supabase } from '../services/supabase';
 
 interface MessagingViewProps {
   patients: Patient[];
@@ -238,66 +237,30 @@ const MessagingView: React.FC<MessagingViewProps> = ({ patients, messagingEnable
       return;
     }
 
-    const refreshConversationList = () => {
-      loadConversations(false);
-    };
-
-    const refreshCurrentMessages = (conversationId?: string) => {
-      const activeConversationId = selectedConversationIdRef.current;
-      if (!activeConversationId || conversationId !== activeConversationId) {
-        return;
+    let refreshInFlight = false;
+    const refreshMessages = async () => {
+      if (refreshInFlight || document.visibilityState === 'hidden') return;
+      refreshInFlight = true;
+      try {
+        await loadConversations(false);
+        const activeConversationId = selectedConversationIdRef.current;
+        if (activeConversationId) {
+          await loadMessages(activeConversationId, false);
+          await markConversationAsRead(activeConversationId);
+        }
+      } finally {
+        refreshInFlight = false;
       }
-
-      loadMessages(activeConversationId, false);
-      markConversationAsRead(activeConversationId);
     };
 
-    const conversationsChannel = supabase
-      .channel(`admin-conversations-${adminId}`)
-      .on('postgres_changes', {
-        event: '*',
-        schema: 'public',
-        table: 'conversations',
-        filter: `admin_id=eq.${adminId}`
-      }, () => {
-        refreshConversationList();
-      })
-      .subscribe();
-
-    const inboundMessagesChannel = supabase
-      .channel(`admin-messages-in-${adminId}`)
-      .on('postgres_changes', {
-        event: '*',
-        schema: 'public',
-        table: 'messages',
-        filter: `recipient_id=eq.${adminId}`
-      }, (payload) => {
-        const conversationId = (payload.new as any)?.conversation_id || (payload.old as any)?.conversation_id;
-        refreshConversationList();
-        refreshCurrentMessages(conversationId);
-      })
-      .subscribe();
-
-    const outboundMessagesChannel = supabase
-      .channel(`admin-messages-out-${adminId}`)
-      .on('postgres_changes', {
-        event: '*',
-        schema: 'public',
-        table: 'messages',
-        filter: `sender_id=eq.${adminId}`
-      }, (payload) => {
-        const conversationId = (payload.new as any)?.conversation_id || (payload.old as any)?.conversation_id;
-        refreshConversationList();
-        refreshCurrentMessages(conversationId);
-      })
-      .subscribe();
+    const pollTimer = window.setInterval(() => {
+      void refreshMessages();
+    }, 15000);
 
     return () => {
-      supabase.removeChannel(conversationsChannel);
-      supabase.removeChannel(inboundMessagesChannel);
-      supabase.removeChannel(outboundMessagesChannel);
+      window.clearInterval(pollTimer);
     };
-  }, [adminId, messagingEnabled]);
+  }, [adminId, messagingEnabled, locationId]);
 
   const handleSendMessage = async () => {
     if (!adminId || !selectedConversation || !newMessage.trim() || sending) {

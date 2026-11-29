@@ -3,8 +3,7 @@ import type { ClinicalRecord } from '../types';
 export const validateAuthoritativePaymentTreatments = (
   selected: ClinicalRecord[],
   authoritative: ClinicalRecord[],
-  patientId: string,
-  locationId: string
+  patientId: string
 ): ClinicalRecord[] => {
   const selectedIds = selected.map((treatment) => treatment.id);
   if (new Set(selectedIds).size !== selectedIds.length) {
@@ -18,8 +17,8 @@ export const validateAuthoritativePaymentTreatments = (
   }
 
   const valid = resolved as ClinicalRecord[];
-  if (valid.some((treatment) => treatment.patient_id !== patientId || treatment.location_id !== locationId)) {
-    throw new Error('One or more selected treatments do not belong to this patient and branch. Reload and review the payment items.');
+  if (valid.some((treatment) => treatment.patient_id !== patientId)) {
+    throw new Error('One or more selected treatments do not belong to this patient. Reload and review the payment items.');
   }
 
   return valid;

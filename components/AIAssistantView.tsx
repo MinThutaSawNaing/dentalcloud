@@ -5105,6 +5105,8 @@ This action requires Agent Mode to be enabled. Please switch to Agent Mode using
                   if (found) patientId = found.id;
                 }
                 if (!patientId) throw new Error("Patient ID or Name is required for payment processing.");
+                const collectionLocationId = getCurrentLocationId();
+                if (!collectionLocationId) throw new Error('A branch is required for payment processing.');
 
                 const paymentMethod = normalizePaymentMethod(params.method || params.payment_type || params.type);
                 if (!isSelectablePaymentMethod(paymentMethod)) {
@@ -5112,6 +5114,7 @@ This action requires Agent Mode to be enabled. Please switch to Agent Mode using
                 }
                 result = await api.finance.processPayment({
                   patientId,
+                  locationId: collectionLocationId,
                   amount: params.amt,
                   paymentMethod,
                   paymentDate: new Date().toISOString().slice(0, 10),

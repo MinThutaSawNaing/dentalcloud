@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useMemo, useRef } from 'react';
-import { Search, Plus, Loader2, ChevronRight, Award, User, ShieldCheck, ShieldAlert, Key, Edit, MoreVertical, ArrowLeft, Calendar, Clock, Filter, AlertTriangle, RotateCw } from 'lucide-react';
+import { Search, Plus, Loader2, ChevronRight, Award, User, ShieldCheck, ShieldAlert, Key, Edit, MoreVertical, ArrowLeft, Calendar, Clock, Filter, RotateCw } from 'lucide-react';
 import { Patient, LoyaltyRule, Appointment, ClinicalRecord, PatientType, TreatmentType, Doctor, Location, PatientDirectorySummary } from '../types';
 import { formatCurrency, Currency } from '../utils/currency';
 import { exportPatientsToPDF } from '../utils/pdfExport';
@@ -14,18 +14,12 @@ import { DEFAULT_PATIENT_TYPE_NAME, DEFAULT_PATIENT_TYPE_OPTIONS } from '../cons
 import PatientQRScanButton from './PatientQRScanButton';
 import { formatDoctorName, normalizeDoctorName } from '../utils/doctorName';
 
-type BranchTransferRecordState = {
-  hasAppointments: boolean;
-  hasTreatments: boolean;
-  hasLoyalty: boolean;
-  hasAny: boolean;
-};
-
 interface PatientsViewProps {
   patients: Patient[];
   patientTypes: PatientType[];
   locations: Location[];
   appointments: Appointment[];
+  activeLocationId?: string;
   loading: boolean;
   currency: Currency;
   onSelectPatient: (patient: Patient) => void;
@@ -60,6 +54,7 @@ const PatientsView: React.FC<PatientsViewProps> = ({
   patientTypes,
   locations,
   appointments,
+  activeLocationId,
   loading, 
   currency, 
   onSelectPatient, 
@@ -112,8 +107,7 @@ const PatientsView: React.FC<PatientsViewProps> = ({
     address: '',
     city: '',
     township: '',
-    patient_type: DEFAULT_PATIENT_TYPE_NAME,
-    location_id: ''
+    patient_type: DEFAULT_PATIENT_TYPE_NAME
   });
   const [newPassword, setNewPassword] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -130,11 +124,6 @@ const PatientsView: React.FC<PatientsViewProps> = ({
   const deletePatientIdRef = useRef<string | null>(null);
   const deletePatientNameRef = useRef<string>('this patient');
   const itemsPerPage = 100;
-  const [branchTransferBlockedOpen, setBranchTransferBlockedOpen] = useState(false);
-  const [branchTransferBlockedRecords, setBranchTransferBlockedRecords] = useState<string[]>([]);
-
-  const isBranchTransferValidationError = (error: unknown) =>
-    error instanceof Error && error.message.includes('Cannot transfer branch: Patient has existing records');
 
   const openEditPatientModal = (patient: Patient) => {
     setEditModal({ open: true, patient });
@@ -147,8 +136,7 @@ const PatientsView: React.FC<PatientsViewProps> = ({
       address: patient.address || '',
       city: patient.city || '',
       township: patient.township || '',
-      patient_type: normalizePatientType(patient.patient_type),
-      location_id: patient.location_id || ''
+      patient_type: normalizePatientType(patient.patient_type)
     });
   };
 
@@ -158,14 +146,6 @@ const PatientsView: React.FC<PatientsViewProps> = ({
     openEditPatientModal(patientToEdit);
     onPatientEditHandled?.();
   }, [patientToEdit, onPatientEditHandled]);
-
-  const getBranchTransferBlockedItems = (recordState: BranchTransferRecordState): string[] => {
-    const blockedItems: string[] = [];
-    if (recordState.hasAppointments) blockedItems.push('Appointments');
-    if (recordState.hasTreatments) blockedItems.push('Treatment Records');
-    if (recordState.hasLoyalty) blockedItems.push('Loyalty Transactions');
-    return blockedItems;
-  };
 
   const toLocalISODate = (date: Date) => {
     const year = date.getFullYear();
@@ -501,7 +481,7 @@ const PatientsView: React.FC<PatientsViewProps> = ({
   useEffect(() => {
     if (historyReady || visiblePatientIds.length === 0) return;
     let cancelled = false;
-    const locationId = paginatedPatients[0]?.location_id;
+    const locationId = activeLocationId;
     setDirectorySummaryError(null);
     api.patients.getDirectorySummaries(locationId, visiblePatientIds)
       .then((summaries) => {
@@ -516,7 +496,7 @@ const PatientsView: React.FC<PatientsViewProps> = ({
         if (!cancelled) setDirectorySummaryError(error?.message || 'Patient summaries could not load.');
       });
     return () => { cancelled = true; };
-  }, [historyReady, visiblePatientKey]);
+  }, [historyReady, visiblePatientKey, activeLocationId]);
 
   // Background batches append patients; do not interrupt someone browsing a later page.
   React.useEffect(() => {
@@ -1369,15 +1349,10 @@ const PatientsView: React.FC<PatientsViewProps> = ({
           onSubmit={async (e) => {
             e.preventDefault();
             if (isSubmitting) return;
-            if (!editData.location_id) {
-              alert('Please select a branch/location for this patient.');
-              return;
-            }
             setIsSubmitting(true);
                        try {
                          if (onUpdatePatient && editModal.patient) {
                            const patientData: Partial<Patient> = {
-                  location_id: editData.location_id,
                   name: editData.name,
                   email: editData.email,
                   phone: editData.phone,
@@ -1393,11 +1368,7 @@ const PatientsView: React.FC<PatientsViewProps> = ({
                            setEditModal({ open: false, patient: null });
                          }
                        } catch (err: any) {
-                         if (isBranchTransferValidationError(err) && editModal.patient) {
-                           const recordState = await api.patients.checkPatientRecords(editModal.patient.id);
-                           setBranchTransferBlockedRecords(getBranchTransferBlockedItems(recordState));
-                           setBranchTransferBlockedOpen(true);
-                         }
+                         alert(err?.message || 'Failed to update patient profile.');
                        } finally {
                          setIsSubmitting(false);
                        }
@@ -1468,23 +1439,11 @@ const PatientsView: React.FC<PatientsViewProps> = ({
               Location
             </h3>
             <div>
-              <label className="block text-[10px] font-black text-gray-500 uppercase mb-1.5">Branch / Location</label>
-              <select
-                required
-                className="w-full border-gray-200 border rounded-2xl p-3 text-sm focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-400 transition-all bg-white"
-                value={editData.location_id}
-                onChange={(e) => setEditData({...editData, location_id: e.target.value})}
-              >
-                <option value="">Select a branch...</option>
-                {locations.map((loc) => (
-                  <option key={loc.id} value={loc.id}>{loc.name}</option>
-                ))}
-              </select>
-              {editModal.patient.location_id !== editData.location_id && editData.location_id && (
-                <p className="mt-2 text-xs font-semibold text-amber-700 bg-amber-50 border border-amber-100 rounded-lg px-3 py-2">
-                  Saving will transfer this patient profile and portal access to the selected branch.
-                </p>
-              )}
+              <label className="block text-[10px] font-black text-gray-500 uppercase mb-1.5">Registration Branch</label>
+              <div className="w-full border-gray-200 border rounded-2xl p-3 text-sm bg-gray-50 text-gray-700">
+                {locations.find((location) => location.id === editModal.patient.location_id)?.name || 'Unknown branch'}
+              </div>
+              <p className="mt-2 text-xs text-gray-500">The registration branch is permanent. Visits at other branches do not change this patient’s identity.</p>
             </div>
             <div className="grid grid-cols-2 gap-4">
               <div>
@@ -1596,66 +1555,6 @@ const PatientsView: React.FC<PatientsViewProps> = ({
         deletePatientNameRef.current = 'this patient';
       }}
     />
-
-    {branchTransferBlockedOpen && (
-      <Modal
-        title="Branch Transfer Blocked"
-        onClose={() => {
-          setBranchTransferBlockedOpen(false);
-          setBranchTransferBlockedRecords([]);
-        }}
-        maxWidthClassName="max-w-md"
-      >
-        <div className="space-y-5">
-          <div className="rounded-3xl border border-amber-100 bg-gradient-to-br from-amber-50 via-white to-orange-50 p-4 shadow-sm">
-            <div className="flex items-start gap-4">
-              <div className="flex h-12 w-12 flex-shrink-0 items-center justify-center rounded-2xl bg-amber-100 text-amber-700">
-                <AlertTriangle size={22} />
-              </div>
-              <div>
-                <p className="text-base font-black tracking-tight text-gray-900">
-                  This patient cannot be transferred to another branch.
-                </p>
-                <p className="mt-2 text-sm leading-6 text-gray-600">
-                  Existing branch-linked history was found for this patient.
-                </p>
-              </div>
-            </div>
-          </div>
-
-          <div className="rounded-2xl border border-gray-100 bg-gray-50 px-4 py-3">
-            <p className="text-[10px] font-black uppercase tracking-widest text-gray-500">
-              Why This Is Blocked
-            </p>
-            <p className="mt-2 text-sm leading-6 text-gray-700">
-              This patient has existing records in the current branch:
-            </p>
-            <ul className="mt-3 space-y-2">
-              {branchTransferBlockedRecords.map((item) => (
-                <li key={item} className="flex items-center gap-2 text-sm font-medium text-gray-700">
-                  <span className="h-2 w-2 rounded-full bg-amber-500" />
-                  <span>{item}</span>
-                </li>
-              ))}
-            </ul>
-            <p className="mt-3 text-sm leading-6 text-gray-700">
-              Resolve or move these records first before transferring the patient to another branch.
-            </p>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => {
-              setBranchTransferBlockedOpen(false);
-              setBranchTransferBlockedRecords([]);
-            }}
-            className="w-full rounded-2xl bg-amber-600 px-5 py-3.5 text-sm font-black text-white shadow-lg shadow-amber-600/20 transition-all hover:bg-amber-700 hover:shadow-amber-700/25"
-          >
-            Understood
-          </button>
-        </div>
-      </Modal>
-    )}
 
     {redeemModal.open && redeemModal.patient && (
       <Modal

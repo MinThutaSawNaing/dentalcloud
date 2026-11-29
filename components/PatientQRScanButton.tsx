@@ -3,6 +3,7 @@ import { CheckCircle, ScanLine } from 'lucide-react';
 import { Patient } from '../types';
 import { Modal } from './Shared';
 import { decodePatientQR } from './PatientQRCode';
+import { api } from '../services/api';
 
 interface PatientQRScanButtonProps {
   patients: Patient[];
@@ -124,7 +125,7 @@ const PatientQRScanButton: React.FC<PatientQRScanButtonProps> = ({
         const context = canvas.getContext('2d', { willReadFrequently: true });
         if (!context) throw new Error('Unable to prepare QR scanner canvas.');
 
-        const handleDecodedText = (decodedText: string) => {
+        const handleDecodedText = async (decodedText: string) => {
           if (hasHandledScanRef.current) return;
 
           const rawId = decodePatientQR(decodedText);
@@ -133,20 +134,27 @@ const PatientQRScanButton: React.FC<PatientQRScanButtonProps> = ({
             return;
           }
 
-          const matchedPatient = patients.find(
-            (p) => p.patient_unique_id === rawId || p.id === rawId
-          );
-
-          if (!matchedPatient) {
-            setScannerError(`Patient with ID "${rawId}" not found in the current branch.`);
-            return;
-          }
-
           hasHandledScanRef.current = true;
-          stopScanner();
           setScannerError(null);
-          setShowQRScanner(false);
-          setSuccessPatient(matchedPatient);
+          try {
+            let matchedPatient = patients.find(
+              (patient) => patient.patient_unique_id === rawId || patient.id === rawId
+            );
+            if (!matchedPatient) {
+              const matches = await api.patients.search(rawId, 10);
+              matchedPatient = matches.find(
+                (patient) => patient.patient_unique_id === rawId || patient.id === rawId
+              ) || matches[0];
+            }
+            if (!matchedPatient) throw new Error(`Patient with ID "${rawId}" was not found.`);
+
+            stopScanner();
+            setShowQRScanner(false);
+            setSuccessPatient(matchedPatient);
+          } catch (error: any) {
+            hasHandledScanRef.current = false;
+            setScannerError(error?.message || 'Patient could not be loaded. Please try again.');
+          }
         };
 
         const scanFrame = () => {
@@ -167,7 +175,7 @@ const PatientQRScanButton: React.FC<PatientQRScanButtonProps> = ({
             });
 
             if (qrCode?.data) {
-              handleDecodedText(qrCode.data);
+              void handleDecodedText(qrCode.data);
               if (hasHandledScanRef.current) return;
             }
           }

@@ -61,7 +61,7 @@ const section = (source: string, start: string, end: string) => {
     expect(reads).toEqual([
       'patients.getPage', 'appointments.getAll', 'doctors.getAll', 'treatments.getTypes', 'loyalty.getRules'
     ]);
-    expect(staffStartup).toContain('source.patients.getPage(locationId, 0, 100)');
+    expect(staffStartup).toContain('source.patients.getPage(undefined, 0, 100)');
     expect(staffStartup).not.toMatch(/getAllRecords|getPayments|getSales|getTransactions|source\.expenses|source\.messages|source\.appointmentRescheduleLogs/);
   });
 
@@ -224,7 +224,7 @@ const section = (source: string, start: string, end: string) => {
     expect(close).toContain('setSelectedPatient(null)');
     expect(close).toContain('setPaymentDraft(');
     expect(close).toContain('appointmentPatientSelectionRef.current += 1;');
-    expect(app).toContain('selectedPatient.location_id !== scope) handleClosePatient();');
+    expect(app).not.toContain('selectedPatient.location_id !== scope');
     expect(app).toContain('if (!startupNavigationDoneRef.current && session)');
   });
   it('invalidates older chart/profile lookups on newer selections', () => {

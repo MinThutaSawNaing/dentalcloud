@@ -5,7 +5,6 @@ import { Modal, Input } from './Shared';
 import { api } from '../services/api';
 import { auth } from '../services/auth';
 import { dataCache } from '../utils/dataCache';
-import { supabase } from '../services/supabase';
 import { EMAIL_SETTINGS_KEY, EmailSettings, loadEmailSettings, loadEmailSettingsAsync, saveEmailSettings as persistEmailSettings, saveEmailSettingsAsync } from '../utils/emailSettings';
 import { APP_VERSION } from '../constants';
 import AIAssistantSettings from './AIAssistantSettings';
@@ -229,17 +228,6 @@ const SettingsView: React.FC<SettingsViewProps> = ({
       }
     };
 
-    const monitoringChannel = supabase
-      .channel(`active-staff-monitoring-${Date.now()}`)
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'active_staff_sessions' },
-        () => {
-          void loadActiveStaff();
-        }
-      )
-      .subscribe();
-
     void loadActiveStaff();
 
     const pollTimer = window.setInterval(() => {
@@ -249,7 +237,6 @@ const SettingsView: React.FC<SettingsViewProps> = ({
     return () => {
       mounted = false;
       window.clearInterval(pollTimer);
-      supabase.removeChannel(monitoringChannel);
     };
   }, [activeTab, isAdmin]);
 
@@ -748,46 +735,8 @@ const SettingsView: React.FC<SettingsViewProps> = ({
         console.warn('Failed to load shared email settings:', error);
       });
 
-    const settingsChannel = supabase
-      .channel(`settings-shared-${Date.now()}`)
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'app_settings' },
-        (payload) => {
-          const row = payload.new as any;
-          if (!row || row.id !== 1) return;
-
-          const nextEmailSettings: EmailSettings = {
-            enabled: row.email_delivery_enabled ?? false,
-            senderName: row.email_sender_name || 'DentalCloud',
-            senderEmail: row.email_sender_email || '',
-            messageNotificationsEnabled: row.email_message_notifications_enabled ?? true,
-            updatedAt: row.email_settings_updated_at || row.updated_at || new Date().toISOString()
-          };
-          persistEmailSettings(nextEmailSettings);
-          setEmailSettings(nextEmailSettings);
-
-          setSupabaseStorage({
-            storageUrl: row.storage_url || '',
-            anonKey: row.storage_anon_key || '',
-            serviceKey: row.storage_service_key || '',
-            bucket: row.storage_bucket || '',
-            updated_at: row.updated_at
-          });
-          setS3Settings({
-            url: row.s3_url || '',
-            accessKey: row.s3_access_key || '',
-            secretKey: row.s3_secret_key || '',
-            region: row.s3_region || '',
-            updated_at: row.updated_at
-          });
-        }
-      )
-      .subscribe();
-
     return () => {
       isMounted = false;
-      supabase.removeChannel(settingsChannel);
     };
   }, []);
 

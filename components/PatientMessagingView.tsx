@@ -166,66 +166,30 @@ const PatientMessagingView: React.FC<PatientMessagingViewProps> = ({ currentUser
       return;
     }
 
-    const refreshConversationList = () => {
-      loadConversations(false);
-    };
-
-    const refreshCurrentMessages = (conversationId?: string) => {
-      const activeConversationId = selectedConversationIdRef.current;
-      if (!activeConversationId || conversationId !== activeConversationId) {
-        return;
+    let refreshInFlight = false;
+    const refreshMessages = async () => {
+      if (refreshInFlight || document.visibilityState === 'hidden') return;
+      refreshInFlight = true;
+      try {
+        await loadConversations(false);
+        const activeConversationId = selectedConversationIdRef.current;
+        if (activeConversationId) {
+          await loadMessages(activeConversationId, false);
+          await markConversationAsRead(activeConversationId);
+        }
+      } finally {
+        refreshInFlight = false;
       }
-
-      loadMessages(activeConversationId, false);
-      markConversationAsRead(activeConversationId);
     };
 
-    const conversationsChannel = supabase
-      .channel(`patient-conversations-${patientId}`)
-      .on('postgres_changes', {
-        event: '*',
-        schema: 'public',
-        table: 'conversations',
-        filter: `patient_id=eq.${patientId}`
-      }, () => {
-        refreshConversationList();
-      })
-      .subscribe();
-
-    const inboundMessagesChannel = supabase
-      .channel(`patient-messages-in-${patientId}`)
-      .on('postgres_changes', {
-        event: '*',
-        schema: 'public',
-        table: 'messages',
-        filter: `recipient_id=eq.${patientId}`
-      }, (payload) => {
-        const conversationId = (payload.new as any)?.conversation_id || (payload.old as any)?.conversation_id;
-        refreshConversationList();
-        refreshCurrentMessages(conversationId);
-      })
-      .subscribe();
-
-    const outboundMessagesChannel = supabase
-      .channel(`patient-messages-out-${patientId}`)
-      .on('postgres_changes', {
-        event: '*',
-        schema: 'public',
-        table: 'messages',
-        filter: `sender_id=eq.${patientId}`
-      }, (payload) => {
-        const conversationId = (payload.new as any)?.conversation_id || (payload.old as any)?.conversation_id;
-        refreshConversationList();
-        refreshCurrentMessages(conversationId);
-      })
-      .subscribe();
+    const pollTimer = window.setInterval(() => {
+      void refreshMessages();
+    }, 15000);
 
     return () => {
-      supabase.removeChannel(conversationsChannel);
-      supabase.removeChannel(inboundMessagesChannel);
-      supabase.removeChannel(outboundMessagesChannel);
+      window.clearInterval(pollTimer);
     };
-  }, [messagingEnabled, patientId]);
+  }, [messagingEnabled, patientId, patientLocationId]);
 
   const handleSendMessage = async () => {
     if (!patientId || !selectedConversation || !newMessage.trim() || sending) {

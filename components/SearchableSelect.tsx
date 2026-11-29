@@ -9,6 +9,8 @@ interface SearchableSelectProps {
   placeholder?: string;
   emptyMessage?: string;
   className?: string;
+  onSearchChange?: (term: string) => void;
+  loading?: boolean;
 }
 
 export const SearchableSelect: React.FC<SearchableSelectProps> = ({
@@ -17,7 +19,9 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
   options,
   placeholder = 'Select an option',
   emptyMessage = 'No options found',
-  className = ''
+  className = '',
+  onSearchChange,
+  loading = false
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
@@ -152,7 +156,10 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
                 ref={searchInputRef}
                 type="text"
                 value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
+                onChange={(e) => {
+                  setSearchTerm(e.target.value);
+                  onSearchChange?.(e.target.value);
+                }}
                 placeholder="Search..."
                 className="w-full pl-8 pr-3 py-1.5 text-sm border border-gray-200 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none"
                 onClick={(e) => e.stopPropagation()}
@@ -165,7 +172,7 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
           <div id={listboxId} role="listbox" className="max-h-48 overflow-y-auto">
             {filteredOptions.length === 0 ? (
               <div className="px-4 py-6 text-center text-gray-400 text-sm">
-                {emptyMessage}
+                {loading ? 'Searching...' : emptyMessage}
               </div>
             ) : (
               filteredOptions.map((option, index) => (

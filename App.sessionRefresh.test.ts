@@ -194,19 +194,19 @@ describe('App permission refresh callbacks', () => {
     warn.mockRestore();
   });
 
-  it('does not clear newer login UI after old logout network cleanup completes', async () => {
+  it('does not clear a newer login when logout sees an attached session', async () => {
     let finish!: () => void;
-    let current: AuthSession | null = null;
+    let current: AuthSession | null = { userId: 'staff-1', username: 'Old Staff', role: 'normal',
+      staffAuthToken: 'old-token', loginTime: 1, location_id: null };
     const auth = { getSession: () => current, logout: vi.fn(() => new Promise<void>((resolve) => { finish = resolve; })) };
     const setIsLoggingOut = vi.fn();
     const logout = new Function('auth', 'isLoggingOut', 'setIsLoggingOut',
-      `${logoutCode}\nreturn handleLogout();`)(auth, false, setIsLoggingOut);
+      `${logoutCode}\nreturn handleLogout;`)(auth, false, setIsLoggingOut);
+    logout();
     current = { userId: 'staff-2', username: 'New Staff', role: 'normal',
       staffAuthToken: 'new-token', loginTime: 2, location_id: null };
     finish();
-    // Any attempt to reach old-session cleanup accesses unbound UI/cache setters
-    // and fails this test, rather than silently clearing a newer login.
-    await expect(logout).resolves.toBeUndefined();
-    expect(setIsLoggingOut.mock.calls).toEqual([[true], [false]]);
+    await Promise.resolve();
+    expect(setIsLoggingOut.mock.calls).toEqual([[true]]);
   });
 });

@@ -50,6 +50,7 @@ describe('finance.processPayment', () => {
 
     const result = await api.finance.processPayment({
       patientId: 'patient-1',
+      locationId: 'location-1',
       amount: 100,
       paymentMethod: 'CASH',
       treatmentIds: ['treatment-1'],
@@ -60,8 +61,9 @@ describe('finance.processPayment', () => {
 
     expect(supabaseMock.rpcCalls).toHaveLength(1);
     expect(supabaseMock.rpcCalls[0]).toMatchObject({
-      functionName: 'process_patient_payment',
+      functionName: 'process_patient_payment_v2',
       payload: {
+        p_location_id: 'location-1',
         p_patient_id: 'patient-1',
         p_amount: 100,
         p_payment_method: 'CASH',
@@ -79,6 +81,7 @@ describe('finance.processPayment', () => {
 
     await api.finance.processPayment({
       patientId: 'patient-1',
+      locationId: 'location-1',
       amount: 5000,
       paymentMethod: 'CASH',
       treatmentIds: [],
@@ -95,8 +98,9 @@ describe('finance.processPayment', () => {
 
     expect(supabaseMock.rpcCalls).toHaveLength(1);
     expect(supabaseMock.rpcCalls[0]).toMatchObject({
-      functionName: 'process_patient_payment',
+      functionName: 'process_patient_payment_v2',
       payload: {
+        p_location_id: 'location-1',
         p_amount: 5000,
         p_treatment_ids: [],
         p_receipt_snapshot: {
@@ -117,6 +121,7 @@ describe('finance.processPayment', () => {
 
     await expect(api.finance.processPayment({
       patientId: 'patient-1',
+      locationId: 'location-1',
       amount: 100,
       paymentMethod: 'CASH',
       submissionKey: 'submit-123'
@@ -131,6 +136,7 @@ describe('finance.processPayment', () => {
 
     const result = await api.finance.processPayment({
       patientId: 'patient-1',
+      locationId: 'location-1',
       amount: 100,
       paymentMethod: 'MIXED',
       allocations: [{ method: 'CASH', amount: 40 }, { method: 'KPAY', amount: 60 }],
@@ -139,8 +145,9 @@ describe('finance.processPayment', () => {
 
     expect(supabaseMock.rpcCalls).toHaveLength(1);
     expect(supabaseMock.rpcCalls[0]).toMatchObject({
-      functionName: 'process_patient_split_payment',
+      functionName: 'process_patient_split_payment_v2',
       payload: {
+        p_location_id: 'location-1',
         p_amount: 100,
         p_submission_key: 'split-123',
         p_allocations: [
@@ -156,17 +163,35 @@ describe('finance.processPayment', () => {
     ]);
   });
 
+  it('finalizes receipts through the authorized RPC instead of direct table mutation', async () => {
+    const snapshot = { payment: { amount: 100 } } as any;
+    supabaseMock.rpcResults.push({ data: snapshot, error: null });
+
+    await expect(api.finance.saveReceiptSnapshot('payment-1', snapshot)).resolves.toEqual(snapshot);
+    expect(supabaseMock.rpcCalls).toEqual([{
+      functionName: 'finalize_payment_receipt',
+      payload: { p_payment_id: 'payment-1', p_receipt_snapshot: snapshot }
+    }]);
+  });
+
+  it('fails closed when receipt finalization is not installed', async () => {
+    supabaseMock.rpcResults.push({ data: null, error: { code: 'PGRST202', message: 'Function not found' } });
+    await expect(api.finance.saveReceiptSnapshot('payment-1', {} as any))
+      .rejects.toThrow(/Authorized receipt finalization is not installed/);
+  });
+
   it('never downgrades a split payment when its migration is missing', async () => {
     supabaseMock.rpcResults.push({ data: null, error: { code: 'PGRST202', message: 'Could not find process_patient_split_payment' } });
 
     await expect(api.finance.processPayment({
       patientId: 'patient-1',
+      locationId: 'location-1',
       amount: 100,
       paymentMethod: 'MIXED',
       allocations: [{ method: 'CASH', amount: 40 }, { method: 'KPAY', amount: 60 }]
     })).rejects.toThrow(/split payment storage is not installed/i);
 
     expect(supabaseMock.rpcCalls).toHaveLength(1);
-    expect(supabaseMock.rpcCalls[0].functionName).toBe('process_patient_split_payment');
+    expect(supabaseMock.rpcCalls[0].functionName).toBe('process_patient_split_payment_v2');
   });
 });

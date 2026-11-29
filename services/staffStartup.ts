@@ -2,7 +2,7 @@ import type { Appointment, Doctor, Patient, TreatmentType, LoyaltyRule } from '.
 import { toLocalDateInputValue } from '../utils/patientCreationDate';
 
 export interface StaffStartupSource {
-  patients: { getPage: (locationId: string, offset: number, limit: number) => Promise<Patient[]> };
+  patients: { getPage: (locationId: string | undefined, offset: number, limit: number) => Promise<Patient[]> };
   appointments: { getAll: (locationId: string, options: { dateFrom: string; dateTo: string; throwOnError: boolean }) => Promise<Appointment[]> };
   doctors: { getAll: (locationId: string, options: { throwOnError: boolean }) => Promise<Doctor[]> };
   treatments: { getTypes: (locationId: string, options: { throwOnError: boolean }) => Promise<TreatmentType[]> };
@@ -14,7 +14,7 @@ export const loadStaffStartup = async (source: StaffStartupSource, locationId: s
   const tomorrow = new Date(now);
   tomorrow.setDate(tomorrow.getDate() + 1);
   const [patients, appointments, doctors, treatmentTypes, loyaltyRules] = await Promise.all([
-    source.patients.getPage(locationId, 0, 100),
+    source.patients.getPage(undefined, 0, 100),
     source.appointments.getAll(locationId, {
       dateFrom: toLocalDateInputValue(now),
       dateTo: toLocalDateInputValue(tomorrow),

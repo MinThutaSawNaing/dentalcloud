@@ -35,9 +35,9 @@ describe('loadPatientDashboard', () => {
     const source = makeSource();
     source.patients.getById.mockResolvedValue({ ...patient, location_id: branch });
     const result = await loadPatientDashboard(source, patient.id, branch);
-    expect(source.patients.getById).toHaveBeenCalledExactlyOnceWith(patient.id, branch);
+    expect(source.patients.getById).toHaveBeenCalledExactlyOnceWith(patient.id);
     expect(source.patients.getAll).not.toHaveBeenCalled();
-    expect(source.appointments.getAll).toHaveBeenCalledExactlyOnceWith(branch, { patientId: patient.id, throwOnError: true });
+    expect(source.appointments.getAll).toHaveBeenCalledExactlyOnceWith(undefined, { patientId: patient.id, throwOnError: true });
     expect(source.treatments.getHistory).toHaveBeenCalledExactlyOnceWith(patient.id);
     expect(source.files.list).toHaveBeenCalledExactlyOnceWith(patient.id);
     expect(source.doctors.getAll).toHaveBeenCalledExactlyOnceWith(branch);
@@ -46,14 +46,13 @@ describe('loadPatientDashboard', () => {
     expect(result.patient.id).toBe(patient.id);
   });
 
-  it('retains the legacy missing-location fallback and uses the found profile branch for subsequent reads', async () => {
+  it('loads the patient by identity even when the cached session has no branch', async () => {
     const source = makeSource();
-    source.patients.getAll.mockResolvedValue([{ ...patient, id: 'unrelated' }, patient]);
     const result = await loadPatientDashboard(source, patient.id);
-    expect(source.patients.getAll).toHaveBeenCalledExactlyOnceWith();
-    expect(source.patients.getById).not.toHaveBeenCalled();
+    expect(source.patients.getAll).not.toHaveBeenCalled();
+    expect(source.patients.getById).toHaveBeenCalledExactlyOnceWith(patient.id);
     expect(result.patient).toBe(patient);
-    expect(source.appointments.getAll).toHaveBeenCalledExactlyOnceWith(patient.location_id, { patientId: patient.id, throwOnError: true });
+    expect(source.appointments.getAll).toHaveBeenCalledExactlyOnceWith(undefined, { patientId: patient.id, throwOnError: true });
   });
 
   it('starts all independent reads together without waiting for receipts or another clinical response', async () => {

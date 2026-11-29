@@ -1,8 +1,9 @@
 import { supabase } from './supabase';
 
-export async function secureAuthRequest<T>(action: string, payload: Record<string, unknown> = {}): Promise<T> {
+export async function secureAuthRequest<T>(action: string, payload: Record<string, unknown> = {}, headers?: Record<string, string>): Promise<T> {
   const { data, error } = await supabase.functions.invoke('credential-auth', {
     body: { action, ...payload },
+    headers,
   });
   if (error) {
     const context = error.context;

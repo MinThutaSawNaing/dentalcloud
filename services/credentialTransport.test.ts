@@ -18,11 +18,27 @@ describe('credential transport', () => {
     expect(body.payload.password).toBe(' exact password ');
     expect(body.query).toBe('?id=eq.user-id');
   });
-  it('does not change ordinary patient reads or clinical writes', async () => {
+  it('attaches the session token to ordinary REST reads but not unrelated or storage URLs', async () => {
     const native = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response('[]'));
     const wrapped = createCredentialFetch('https://example.test', 'anon', native);
     await wrapped('https://example.test/rest/v1/patients?select=id');
-    expect(native.mock.calls[0][0]).toBeInstanceOf(Request);
+    const restRequest = native.mock.calls[0][0] as Request;
+    expect(restRequest.headers.get('x-dental-session')).toBe('trusted-token');
+
+    await wrapped('https://example.test/storage/v1/object/public/files/x');
+    expect((native.mock.calls[1][0] as Request).headers.has('x-dental-session')).toBe(false);
+    await wrapped('https://other.test/rest/v1/patients?select=id');
+    expect((native.mock.calls[2][0] as Request).headers.has('x-dental-session')).toBe(false);
+  });
+
+  it('preserves an explicit token after local storage has been cleared', async () => {
+    vi.stubGlobal('localStorage', { getItem: () => null });
+    const native = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response('[]'));
+    const wrapped = createCredentialFetch('https://example.test', 'anon', native);
+    await wrapped('https://example.test/rpc/revoke_staff_auth_session', {
+      method: 'POST', headers: { 'x-dental-session': 'captured-token' }
+    });
+    expect((native.mock.calls[0][0] as Request).headers.get('x-dental-session')).toBe('captured-token');
   });
   it('loads doctor profiles and relations without requesting restricted credentials', async () => {
     const native = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response('[]'));

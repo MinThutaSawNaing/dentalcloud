@@ -678,6 +678,8 @@ const mapPaymentRow = (row: any): PaymentRecord => {
   return ({
   id: row.id,
   location_id: row.location_id,
+  serviceLocationId: row.service_location_id || null,
+  serviceScope: row.service_scope || null,
   patientId: row.patient_id,
   patient_name: row.patients?.name || row.patient_name,
   patient_type: row.patients?.patient_type || row.patient_type || null,
@@ -1445,20 +1447,65 @@ const DEFAULT_PATIENT_TYPES: PatientType[] = DEFAULT_PATIENT_TYPE_OPTIONS.map((n
   is_active: true
 }));
 
-const fetchS3Settings = async (): Promise<S3Settings | null> => {
-  const { data, error } = await supabase
-    .from('app_settings')
-    .select('s3_url, s3_access_key, s3_secret_key, s3_region, updated_at')
-    .eq('id', APP_SETTINGS_SINGLETON_ID)
-    .maybeSingle();
+const STORAGE_SETTINGS_STRING_FIELDS = new Set([
+  's3_url', 's3_access_key', 's3_secret_key', 's3_region',
+  'storage_url', 'storage_anon_key', 'storage_service_key', 'storage_bucket',
+  'updated_at'
+]);
 
+const parseAppStorageSettings = (payloadJson: string): Record<string, string | number> => {
+  let payload: unknown;
+  try {
+    payload = JSON.parse(payloadJson);
+  } catch {
+    throw new Error('Invalid application settings payload');
+  }
+
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw new Error('Invalid application settings payload');
+  }
+
+  const settings: Record<string, string | number> = { id: 1 };
+  for (const [key, value] of Object.entries(payload)) {
+    if (key === 'id') {
+      if (value !== 1) throw new Error('Invalid application settings payload');
+      continue;
+    }
+    if (!STORAGE_SETTINGS_STRING_FIELDS.has(key) || typeof value !== 'string') {
+      throw new Error('Invalid application settings payload');
+    }
+    settings[key] = value;
+  }
+  return settings;
+};
+
+const normalizeStorageSettingValue = (value: unknown): unknown =>
+  typeof value === 'string' ? value.trim() : value;
+
+const saveAppStorageSettings = async (payload: Record<string, unknown>): Promise<void> => {
+  const { error } = await supabase.rpc('save_app_storage_settings', {
+    p_settings: parseAppStorageSettings(JSON.stringify(payload))
+  });
   if (error) {
-    if (isMissingTableError(error, 'app_settings')) {
-      return null;
+    if (isMissingFunctionError(error, 'save_app_storage_settings')) {
+      throw new Error('Authorized storage settings persistence is not installed. Apply the multi-branch access migration before saving storage settings.');
     }
     throw new Error(error.message);
   }
+  storageConfigVersion += 1;
+};
 
+const fetchAppStorageCredentials = async (): Promise<any | null> => {
+  const { data, error } = await supabase.rpc('get_app_storage_credentials');
+  if (error) {
+    if (isMissingTableError(error, 'app_settings')) return null;
+    throw new Error(error.message);
+  }
+  return data || null;
+};
+
+const fetchS3Settings = async (): Promise<S3Settings | null> => {
+  const data = await fetchAppStorageCredentials();
   if (!data) return null;
   return normalizeS3SettingsRow(data);
 };
@@ -1479,21 +1526,8 @@ const resolveActiveS3Settings = async (): Promise<S3Settings | null> => {
 
 const resolveActiveSupabaseStorage = async (): Promise<import('../types').SupabaseStorageSettings | null> => {
   try {
-    const { data, error } = await supabase
-      .from('app_settings')
-      .select('storage_url, storage_anon_key, storage_service_key, storage_bucket')
-      .eq('id', APP_SETTINGS_SINGLETON_ID)
-      .maybeSingle();
-
-    console.log('[resolveActiveSupabaseStorage] DB response:', {
-      hasData: !!data,
-      error: error?.message,
-      storage_url: data?.storage_url?.substring(0, 30) + '...',
-      storage_anon_key: data?.storage_anon_key ? 'SET' : 'NULL',
-      storage_bucket: data?.storage_bucket
-    });
-
-    if (error || !data) return null;
+    const data = await fetchAppStorageCredentials();
+    if (!data) return null;
 
     const settings: import('../types').SupabaseStorageSettings = {
       storageUrl: data.storage_url || '',
@@ -1502,10 +1536,7 @@ const resolveActiveSupabaseStorage = async (): Promise<import('../types').Supaba
       bucket: data.storage_bucket || ''
     };
 
-    const isReady = isSupabaseStorageReady(settings);
-    console.log('[resolveActiveSupabaseStorage] Settings ready?', isReady, settings);
-    
-    return isReady ? settings : null;
+    return isSupabaseStorageReady(settings) ? settings : null;
   } catch (err: any) {
     console.error('[resolveActiveSupabaseStorage] Error:', err?.message);
     return null;
@@ -1889,9 +1920,9 @@ export const api = {
         throw err;
       }
     },
-    getById: async (id: string, locationId: string): Promise<Patient | null> => {
+    getById: async (id: string): Promise<Patient | null> => {
       const { data, error } = await supabase.from('patients').select('*')
-        .eq('id', id).eq('location_id', locationId).maybeSingle();
+        .eq('id', id).maybeSingle();
       if (error) throw error;
       if (!data) return null;
       const patient = mapPatient(data);
@@ -1916,10 +1947,10 @@ export const api = {
       if (error) throw error;
       return (data || []).map(mapPatient);
     },
-    search: async (locationId: string | undefined, term: string, limit = 100): Promise<Patient[]> => {
+    search: async (term: string, limit = 100): Promise<Patient[]> => {
       try {
         if (!term?.trim()) return [];
-        return await fetchPatientPage(locationId, 0, limit, term);
+        return await fetchPatientPage(undefined, 0, limit, term);
       } catch (err) {
         console.warn('Error searching patients:', err);
         throw err;
@@ -2587,9 +2618,7 @@ export const api = {
 
       let matchingPatientIds: string[] = [];
       if (search) {
-        let patientQuery = supabase.from('patients').select('id').ilike('name', `%${search}%`).limit(1000);
-        if (locationId) patientQuery = patientQuery.eq('location_id', locationId);
-        const { data, error } = await patientQuery;
+        const { data, error } = await supabase.from('patients').select('id').ilike('name', `%${search}%`).limit(1000);
         if (error) throw error;
         matchingPatientIds = (data || []).map((patient: any) => patient.id);
       }
@@ -5057,6 +5086,7 @@ export const api = {
     },
     processPayment: async (input: {
       patientId: string;
+      locationId: string;
       amount: number;
       paymentMethod: PaymentMethod;
       allocations?: PaymentAllocation[];
@@ -5100,6 +5130,7 @@ export const api = {
 
       if (allocations.length > 1) {
         const splitPayload = {
+          p_location_id: input.locationId,
           p_patient_id: input.patientId,
           p_amount: normalizedAmount,
           p_allocations: allocations.map(({ method, amount, reference }) => ({ method, amount, reference: reference || null })),
@@ -5111,7 +5142,7 @@ export const api = {
           p_created_by_user_name: input.createdByUserName || null
         };
         const { data, error } = await supabase.rpc(
-          usePaymentMlsFlow ? 'process_patient_split_payment_with_mls' : 'process_patient_split_payment',
+          usePaymentMlsFlow ? 'process_patient_split_payment_with_mls_v2' : 'process_patient_split_payment_v2',
           usePaymentMlsFlow ? {
             ...splitPayload,
             p_mls_items: normalizedMlsItems,
@@ -5159,6 +5190,7 @@ export const api = {
       }
 
       const rpcPayload = {
+        p_location_id: input.locationId,
         p_patient_id: input.patientId,
         p_amount: normalizedAmount,
         p_payment_method: input.paymentMethod,
@@ -5172,7 +5204,7 @@ export const api = {
       const submissionKey = input.submissionKey?.trim() || null;
       const basePayload = submissionKey ? { ...rpcPayload, p_submission_key: submissionKey } : rpcPayload;
       const { data, error } = await supabase.rpc(
-        usePaymentMlsFlow ? 'process_patient_payment_with_mls' : 'process_patient_payment',
+        usePaymentMlsFlow ? 'process_patient_payment_with_mls_v2' : 'process_patient_payment_v2',
         usePaymentMlsFlow ? {
           ...basePayload,
           p_submission_key: submissionKey,
@@ -5233,21 +5265,19 @@ export const api = {
       };
     },
     saveReceiptSnapshot: async (paymentId: string, snapshot: PaymentReceiptSnapshot): Promise<PaymentReceiptSnapshot> => {
-      const { data, error } = await supabase
-        .from('payments')
-        .update({ receipt_snapshot: snapshot })
-        .eq('id', paymentId)
-        .select('receipt_snapshot')
-        .single();
+      const { data, error } = await supabase.rpc('finalize_payment_receipt', {
+        p_payment_id: paymentId,
+        p_receipt_snapshot: snapshot
+      });
 
       if (error) {
-        if (isMissingColumnError(error, 'receipt_snapshot')) {
-          throw new Error('Payment receipt storage is not installed. Run database/payment_receipt_snapshot_migration.sql in Supabase.');
+        if (isMissingFunctionError(error, 'finalize_payment_receipt')) {
+          throw new Error('Authorized receipt finalization is not installed. Apply the multi-branch access migration before finalizing receipts.');
         }
         throw new Error(error.message);
       }
 
-      return normalizePaymentReceiptSnapshot(data?.receipt_snapshot) || snapshot;
+      return normalizePaymentReceiptSnapshot(data) || snapshot;
     },
     updateAuditEntry: async (
       id: string,
@@ -5379,20 +5409,14 @@ export const api = {
     saveS3Settings: async (settings: S3Settings): Promise<void> => {
       const payload = {
         id: APP_SETTINGS_SINGLETON_ID,
-        s3_url: settings.url?.trim() || null,
-        s3_access_key: settings.accessKey?.trim() || null,
-        s3_secret_key: settings.secretKey?.trim() || null,
-        s3_region: settings.region?.trim() || null,
+        s3_url: normalizeStorageSettingValue(settings.url),
+        s3_access_key: normalizeStorageSettingValue(settings.accessKey),
+        s3_secret_key: normalizeStorageSettingValue(settings.secretKey),
+        s3_region: normalizeStorageSettingValue(settings.region),
         updated_at: new Date().toISOString()
       };
 
-      const { error } = await supabase
-        .from('app_settings')
-        .upsert(payload);
-
-      if (error) {
-        throw new Error(error.message);
-      }
+      await saveAppStorageSettings(payload);
 
       cachedS3Settings = normalizeS3SettingsRow({
         s3_url: payload.s3_url,
@@ -5405,13 +5429,8 @@ export const api = {
     },
     getSupabaseStorage: async (): Promise<import('../types').SupabaseStorageSettings> => {
       try {
-        const { data, error } = await supabase
-          .from('app_settings')
-          .select('storage_url, storage_anon_key, storage_service_key, storage_bucket, updated_at')
-          .eq('id', APP_SETTINGS_SINGLETON_ID)
-          .maybeSingle();
-
-        if (error || !data) {
+        const data = await fetchAppStorageCredentials();
+        if (!data) {
           return { storageUrl: '', anonKey: '', serviceKey: '', bucket: '' };
         }
 
@@ -5430,22 +5449,14 @@ export const api = {
     saveSupabaseStorage: async (settings: import('../types').SupabaseStorageSettings): Promise<void> => {
       const payload = {
         id: APP_SETTINGS_SINGLETON_ID,
-        storage_url: settings.storageUrl?.trim() || null,
-        storage_anon_key: settings.anonKey?.trim() || null,
-        storage_service_key: settings.serviceKey?.trim() || null,
-        storage_bucket: settings.bucket?.trim() || null,
+        storage_url: normalizeStorageSettingValue(settings.storageUrl),
+        storage_anon_key: normalizeStorageSettingValue(settings.anonKey),
+        storage_service_key: normalizeStorageSettingValue(settings.serviceKey),
+        storage_bucket: normalizeStorageSettingValue(settings.bucket),
         updated_at: new Date().toISOString()
       };
 
-      const { error } = await supabase
-        .from('app_settings')
-        .upsert(payload);
-
-      if (error) {
-        throw new Error(error.message);
-      }
-
-      storageConfigVersion += 1;
+      await saveAppStorageSettings(payload);
     },
     getEmailSettings: async (): Promise<EmailSettings> => {
       return loadEmailSettingsAsync();
@@ -6401,10 +6412,7 @@ export const api = {
   users: {
     revokeAuthSession: async (authToken: string): Promise<void> => {
       if (!authToken) return;
-      const { error } = await supabase.rpc('revoke_staff_auth_session', {
-        p_session_token: authToken
-      });
-      if (error) throw new Error(error.message || 'Failed to revoke staff session.');
+      await secureAuthRequest('logout', { token: authToken }, { 'x-dental-session': authToken });
     },
     getById: async (id: string): Promise<User | null> => {
       const supportsAllowedTabs = await detectUsersAllowedTabsSupport();
@@ -6649,11 +6657,6 @@ export const api = {
   activeStaffSessions: {
     getActive: async (): Promise<ActiveStaffMonitorEntry[]> => {
       try {
-        const cleanupResult = await supabase.rpc('cleanup_stale_active_staff_sessions', { p_cutoff_minutes: 60 });
-        if (cleanupResult.error && !isMissingFunctionError(cleanupResult.error, 'cleanup_stale_active_staff_sessions')) {
-          throw cleanupResult.error;
-        }
-
         const activeThreshold = new Date(Date.now() - 60 * 60 * 1000).toISOString();
         const { data, error } = await supabase
           .from('active_staff_sessions')

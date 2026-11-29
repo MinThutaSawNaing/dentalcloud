@@ -314,7 +314,7 @@ describe('App Patients lazy effect runtime regression', () => {
   it('reuses the cached patient page across visits and preserves edits and full history', async () => {
     const h = harness(lazyCode);
     h.render('patients');
-    expect(h.context.api.patients.getPage).toHaveBeenCalledExactlyOnceWith('branch-a', 0, 50);
+    expect(h.context.api.patients.getPage).toHaveBeenCalledExactlyOnceWith(undefined, 0, 50);
     h.patientReads[0].resolve([{ id: 'existing', name: 'Updated' }, { id: 'new' }]);
     await flush();
     expect(h.context.patients).toEqual([{ id: 'existing', name: 'Updated' }, { id: 'new' }]);

@@ -1,4 +1,5 @@
 import { supabase } from './supabase';
+import { secureAuthRequest } from './secureAuth';
 
 export type ActiveStaffPresenceSession = {
   userId: string;
@@ -6,6 +7,8 @@ export type ActiveStaffPresenceSession = {
   role: 'admin' | 'normal' | 'doctor' | 'patient';
   location_id: string | null;
   loginTime: number;
+  staffAuthToken?: string;
+  patientAuthToken?: string;
   clientSessionId?: string;
 };
 
@@ -42,13 +45,10 @@ export const activeStaffPresence = {
   async markInactive(session: ActiveStaffPresenceSession | null): Promise<void> {
     if (!isTrackableStaffSession(session)) return;
 
-    const { error } = await supabase.rpc('clear_active_staff_session_presence', {
-      p_session_id: session.clientSessionId
-    });
-
-    if (error) {
-      throw new Error(error.message || 'Failed to clear active staff session.');
-    }
+    await secureAuthRequest('staff-presence-clear', {
+      token: session.staffAuthToken,
+      sessionId: session.clientSessionId
+    }, session.staffAuthToken ? { 'x-dental-session': session.staffAuthToken } : undefined);
   }
 };
 

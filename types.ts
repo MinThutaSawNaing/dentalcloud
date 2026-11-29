@@ -210,6 +210,8 @@ export interface TreatmentCostSummary {
 export interface PaymentRecord {
   id: string;
   location_id?: string;
+  serviceLocationId?: string | null;
+  serviceScope?: 'ACCOUNT' | 'BRANCH' | 'MIXED' | null;
   patientId: string;
   patient_name?: string;
   patient_type?: string | null;
