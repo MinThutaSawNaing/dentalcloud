@@ -2,27 +2,12 @@ import { secureAuthRequest } from './secureAuth';
 import { supabase } from './supabase';
 import { api } from './api';
 
-export interface OTPRecord {
-  id: string;
-  email: string;
-  code: string;
-  expires_at: string;
-  used: boolean;
-  created_at: string;
-}
-
-const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-
 const normalizePatientUsernameForAuth = (value?: string | null): string | null => {
   const normalized = value?.trim().replace(/\s+/g, ' ').toLowerCase();
   return normalized || null;
 };
 
 export const otpService = {
-  generateOTP(): string {
-    return Math.floor(100000 + Math.random() * 900000).toString();
-  },
-
   async getCurrentUser() {
     const { data, error } = await supabase.auth.getUser();
     if (error) {
@@ -78,84 +63,6 @@ export const otpService = {
     } catch (error) {
       return 'DentalCloud Pro';
     }
-  },
-
-  async invalidateCodes(email: string): Promise<void> {
-    const normalizedEmail = email.toLowerCase().trim();
-    try {
-      const { error } = await supabase
-        .from('otp_codes')
-        .update({ used: true })
-        .eq('email', normalizedEmail)
-        .eq('used', false);
-
-      if (error) {
-        console.warn('Unable to invalidate previous auth email codes:', error.message);
-      }
-    } catch (error) {
-      console.warn('Unable to invalidate previous auth email codes:', error);
-    }
-  },
-
-  async storeAuthCode(email: string, code: string, ttlMinutes: number): Promise<OTPRecord> {
-    const normalizedEmail = email.toLowerCase().trim();
-    const expiresAt = new Date(Date.now() + ttlMinutes * 60 * 1000);
-
-    await this.invalidateCodes(normalizedEmail);
-
-    const { data, error } = await supabase
-      .from('otp_codes')
-      .insert({
-        email: normalizedEmail,
-        code,
-        expires_at: expiresAt.toISOString(),
-        used: false
-      })
-      .select()
-      .single();
-
-    if (error) {
-      throw new Error(`Failed to store verification code: ${error.message}`);
-    }
-
-    return data;
-  },
-
-  async verifyAuthCode(email: string, code: string, markUsed = true): Promise<boolean> {
-    const normalizedEmail = email.toLowerCase().trim();
-    const normalizedCode = code.trim();
-
-    if (!this.isValidEmail(normalizedEmail) || !/^[A-Za-z0-9_-]{6,64}$/.test(normalizedCode)) {
-      return false;
-    }
-
-    const { data, error } = await supabase
-      .from('otp_codes')
-      .select('*')
-      .eq('email', normalizedEmail)
-      .eq('code', normalizedCode)
-      .eq('used', false)
-      .gt('expires_at', new Date().toISOString())
-      .order('created_at', { ascending: false })
-      .limit(1);
-
-    if (error || !data || data.length === 0) {
-      if (error) console.error('Verification code lookup error:', error);
-      return false;
-    }
-
-    if (markUsed) {
-      const { error: updateError } = await supabase
-        .from('otp_codes')
-        .update({ used: true })
-        .eq('id', data[0].id);
-
-      if (updateError) {
-        throw new Error(updateError.message);
-      }
-    }
-
-    return true;
   },
 
   buildEmailHtml(params: {
@@ -234,7 +141,6 @@ export const otpService = {
 
       const staleAuthIds = staleRows.map((row: any) => row.id).filter(Boolean);
       const stalePatientIds = staleRows.map((row: any) => row.patient_id).filter(Boolean);
-      const staleEmails = staleRows.map((row: any) => row.email).filter(Boolean);
 
       if (staleAuthIds.length) {
         const { error: authDeleteError } = await supabase
@@ -255,14 +161,6 @@ export const otpService = {
         if (patientDeleteError) {
           console.warn('Pending signup patient cleanup failed:', patientDeleteError.message);
         }
-      }
-
-      if (staleEmails.length) {
-        await supabase
-          .from('otp_codes')
-          .update({ used: true })
-          .in('email', staleEmails)
-          .eq('used', false);
       }
     } catch (error) {
       console.warn('Pending signup cleanup failed:', error);
@@ -339,53 +237,5 @@ export const otpService = {
   async completePasswordReset(newPassword: string, email?: string, code?: string): Promise<{ success: boolean; message: string; email?: string }> {
     try { return await secureAuthRequest('reset-complete', { email, code, password: newPassword }); }
     catch (error) { return { success:false, message:error instanceof Error ? error.message : 'Reset unavailable.' }; }
-  },
-
-  // Legacy 6-digit OTP helpers retained for compatibility with any older screens.
-  async storeOTP(email: string, code: string): Promise<OTPRecord> {
-    const expires_at = new Date(Date.now() + 5 * 60 * 1000);
-
-    const { data, error } = await supabase
-      .from('otp_codes')
-      .insert({
-        email: email.toLowerCase().trim(),
-        code,
-        expires_at: expires_at.toISOString()
-      })
-      .select()
-      .single();
-
-    if (error) {
-      throw new Error(`Failed to store OTP: ${error.message}`);
-    }
-
-    return data;
-  },
-
-  async verifyOTPLegacy(email: string, code: string): Promise<boolean> {
-    try {
-      const { data, error } = await supabase
-        .from('otp_codes')
-        .select('*')
-        .eq('email', email.toLowerCase().trim())
-        .eq('code', code)
-        .eq('used', false)
-        .gt('expires_at', new Date().toISOString())
-        .limit(1);
-
-      if (error || !data || data.length === 0) {
-        return false;
-      }
-
-      await supabase
-        .from('otp_codes')
-        .update({ used: true })
-        .eq('id', data[0].id);
-
-      return true;
-    } catch (error) {
-      console.error('OTP verification failed:', error);
-      return false;
-    }
   }
 };
