@@ -213,4 +213,29 @@ describe('MaterialCostView MLS sync UI (SSR)', () => {
     expect(markup).not.toContain('role="progressbar"');
     expect(markup).not.toContain('MLS Costs</button>');
   });
+
+  it('renders an actionable retry control inside the commission recovery banner', () => {
+    const source = readFileSync(fileURLToPath(new URL('./MaterialCostView.tsx', import.meta.url)), 'utf8');
+    const bannerStart = source.indexOf('{recoveryWarning &&');
+    const bannerEnd = source.indexOf('{loadError ?', bannerStart);
+    expect(bannerStart).toBeGreaterThanOrEqual(0);
+    expect(bannerEnd).toBeGreaterThan(bannerStart);
+    const banner = source.slice(bannerStart, bannerEnd);
+    expect(banner).toContain('role="alert"');
+    expect(banner).toContain('<button');
+    expect(banner).toContain('disabled={commissionRetrying}');
+    expect(banner).toContain('Retry commission updates');
+
+    const handlerStart = source.indexOf('const handleRetryCommissions');
+    const handlerEnd = source.indexOf('React.useEffect', handlerStart);
+    expect(handlerStart).toBeGreaterThanOrEqual(0);
+    expect(handlerEnd).toBeGreaterThan(handlerStart);
+    const handler = source.slice(handlerStart, handlerEnd);
+    expect(handler).toContain('setCommissionRetrying(true)');
+    expect(handler).toContain('setRecoveryWarning(notice.warning)');
+    expect(handler).toContain('setCommissionRetrying(false)');
+
+    expect(source).toContain('retryPendingCommissionRecalculations');
+    expect(source).toContain('formatCommissionRetryNotice');
+  });
 });

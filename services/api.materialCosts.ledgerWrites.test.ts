@@ -9,6 +9,8 @@ const supabaseMock = vi.hoisted(() => {
     auditRows: [] as any[],
     costRows: [] as any[],
     existingEntryRows: [] as any[],
+    pendingRows: [] as any[],
+    ackError: null as any,
     calls: [] as Call[],
     rpcCalls: [] as any[]
   };
@@ -51,6 +53,12 @@ const supabaseMock = vi.hoisted(() => {
         ],
         error: null
       };
+    }
+    if (name === 'get_pending_mls_commission_recalculations') {
+      return { data: state.pendingRows, error: null };
+    }
+    if (name === 'acknowledge_commission_recalculation' && state.ackError) {
+      return { data: null, error: state.ackError };
     }
     return { data: null, error: null };
   });
@@ -146,6 +154,8 @@ describe('MLS save commission ledger write-path', () => {
     supabaseMock.state.auditRows = [{ id: 'a-1', source_id: 't-1' }, { id: 'a-2', source_id: 't-2' }];
     supabaseMock.state.costRows = [{ audit_log_id: 'a-1', cost_type: 'material', total_amount: 100 }];
     supabaseMock.state.existingEntryRows = [];
+    supabaseMock.state.pendingRows = [];
+    supabaseMock.state.ackError = null;
     vi.spyOn(console, 'error').mockImplementation(() => {});
   });
 
@@ -193,5 +203,30 @@ describe('MLS save commission ledger write-path', () => {
     supabaseMock.state.calls.length = 0;
     await api.materialCosts.getTotalsByTreatmentIds(ids);
     expect(callsFor('audit_logs', 'select')).toHaveLength(3);
+  });
+
+  it('returns no retry errors when the pending queue is empty', async () => {
+    const result = await api.materialCosts.retryPendingCommissionRecalculations({ userId: 'u-1', authToken: 'token-1' });
+
+    expect(result).toEqual({ processed: 0, failed: 0, errors: [] });
+    expect(supabaseMock.state.calls).toEqual([]);
+  });
+
+  it('reports each failed pending recalculation with its underlying reason', async () => {
+    supabaseMock.state.pendingRows = [
+      { patient_id: 'pat-1', request_token: '11111111-1111-1111-1111-111111111111' },
+      { patient_id: 'pat-2', request_token: '22222222-2222-2222-2222-222222222222' }
+    ];
+    supabaseMock.state.ackError = { message: 'new row violates row-level security policy for table "doctor_commission_entries"' };
+
+    const result = await api.materialCosts.retryPendingCommissionRecalculations({ userId: 'u-1', authToken: 'token-1' });
+
+    expect(result).toEqual({
+      processed: 0,
+      failed: 2,
+      errors: ['new row violates row-level security policy for table "doctor_commission_entries"']
+    });
+    expect(supabaseMock.state.rpcCalls.map((call: any) => call.name))
+      .toContain('get_pending_mls_commission_recalculations');
   });
 });

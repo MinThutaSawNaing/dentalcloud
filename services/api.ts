@@ -3577,7 +3577,7 @@ export const api = {
 
     retryPendingCommissionRecalculations: async (
       actor: { userId: string; authToken: string }
-    ): Promise<{ processed: number; failed: number }> => {
+    ): Promise<{ processed: number; failed: number; errors: string[] }> => {
       const { data, error } = await supabase.rpc('get_pending_mls_commission_recalculations', {
         p_user_id: trimRequired(actor.userId, 'Staff user'),
         p_session_token: trimRequired(actor.authToken, 'Staff session')
@@ -3590,6 +3590,7 @@ export const api = {
       }
 
       const pendingRows = Array.isArray(data) ? data : [];
+      const errors: string[] = [];
       const results = await mapWithConcurrency(
         pendingRows,
         2,
@@ -3602,6 +3603,7 @@ export const api = {
             );
             return true;
           } catch (retryError) {
+            errors.push(retryError instanceof Error ? retryError.message : String(retryError || 'Pending commission retry failed.'));
             console.error('Pending MLS commission recalculation still needs retry.', retryError);
             return false;
           }
@@ -3609,7 +3611,8 @@ export const api = {
       );
       return {
         processed: results.filter(Boolean).length,
-        failed: results.filter((completed) => !completed).length
+        failed: results.filter((completed) => !completed).length,
+        errors: Array.from(new Set(errors))
       };
     },
 

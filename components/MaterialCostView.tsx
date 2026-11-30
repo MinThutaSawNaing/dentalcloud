@@ -5,6 +5,7 @@ import { formatCurrency, type Currency } from '../utils/currency';
 import { toLocalISODate } from '../utils/auditLogFilters';
 import { formatDoctorName } from '../utils/doctorName';
 import { buildMaterialCostPaymentRows, type MaterialCostPaymentRow } from '../utils/materialCostPaymentRows';
+import { formatCommissionRetryNotice } from '../utils/commissionRecovery';
 import { api } from '../services/api';
 import { auth } from '../services/auth';
 import Pagination from './Pagination';
@@ -53,6 +54,7 @@ const MaterialCostView: React.FC<MaterialCostViewProps> = ({ records, doctors, p
   const [isTableScrollable, setIsTableScrollable] = useState(false);
   const [editingRow, setEditingRow] = useState<MaterialCostPaymentRow | null>(null);
   const [recoveryWarning, setRecoveryWarning] = useState<string | null>(null);
+  const [commissionRetrying, setCommissionRetrying] = useState(false);
   const recoveryAttempted = React.useRef(false);
   const refreshRef = React.useRef(onRefresh);
   React.useEffect(() => { refreshRef.current = onRefresh; }, [onRefresh]);
@@ -115,24 +117,51 @@ const MaterialCostView: React.FC<MaterialCostViewProps> = ({ records, doctors, p
     }), 250);
     return () => clearTimeout(timeout);
   }, [filterKey, currentPage, showAll, onQueryChange]);
+  const requestCommissionRetry = React.useCallback(async () => {
+    const session = auth.getSession();
+    if (!session?.userId || !session.staffAuthToken) {
+      return {
+        warning: 'Your staff session needs a refresh. Sign out and sign back in, then retry the doctor commission updates.',
+        shouldRefresh: false
+      };
+    }
+    try {
+      const result = await api.materialCosts.retryPendingCommissionRecalculations({
+        userId: session.userId,
+        authToken: session.staffAuthToken
+      });
+      return formatCommissionRetryNotice(result);
+    } catch (error) {
+      return {
+        warning: error instanceof Error ? error.message : 'Pending doctor commissions could not be refreshed.',
+        shouldRefresh: false
+      };
+    }
+  }, []);
   React.useEffect(() => {
     if (loading || loadError || !canManageMaterials || recoveryAttempted.current) return;
     const session = auth.getSession();
     if (!session?.userId || !session.staffAuthToken) return;
     recoveryAttempted.current = true;
     let cancelled = false;
-    api.materialCosts.retryPendingCommissionRecalculations({
-      userId: session.userId,
-      authToken: session.staffAuthToken
-    }).then(async (result) => {
+    void requestCommissionRetry().then(async (notice) => {
       if (cancelled) return;
-      if (result.failed > 0) setRecoveryWarning(`${result.failed} doctor commission update(s) still need retry.`);
-      if (result.processed > 0) await refreshRef.current();
-    }).catch((error) => {
-      if (!cancelled) setRecoveryWarning(error instanceof Error ? error.message : 'Pending doctor commissions could not be refreshed.');
+      setRecoveryWarning(notice.warning);
+      if (notice.shouldRefresh) await refreshRef.current();
     });
     return () => { cancelled = true; };
-  }, [canManageMaterials, loading, loadError]);
+  }, [canManageMaterials, loading, loadError, requestCommissionRetry]);
+  const handleRetryCommissions = async () => {
+    if (commissionRetrying) return;
+    setCommissionRetrying(true);
+    try {
+      const notice = await requestCommissionRetry();
+      setRecoveryWarning(notice.warning);
+      if (notice.shouldRefresh) await refreshRef.current();
+    } finally {
+      setCommissionRetrying(false);
+    }
+  };
   React.useEffect(() => {
     if (loading) { setIsTableScrollable(false); return; }
     const container = tableScrollRef.current;
@@ -204,7 +233,12 @@ const MaterialCostView: React.FC<MaterialCostViewProps> = ({ records, doctors, p
       </div>
     </div>
 
-    {recoveryWarning && <div role="alert" className="border-b border-amber-200 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-800 sm:px-6">{recoveryWarning}</div>}
+    {recoveryWarning && <div role="alert" className="flex flex-col gap-2 border-b border-amber-200 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-800 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+      <span className="min-w-0 break-words">{recoveryWarning}</span>
+      <button type="button" onClick={() => void handleRetryCommissions()} disabled={commissionRetrying} className="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-lg border border-amber-300 bg-white px-4 py-2 font-bold text-amber-800 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-60">
+        <RotateCw size={14} className={commissionRetrying ? 'animate-spin' : ''} />{commissionRetrying ? 'Retrying…' : 'Retry commission updates'}
+      </button>
+    </div>}
     {loadError ? <div role="alert" className="px-4 py-8 text-red-700 sm:px-6">
       <p className="font-semibold">Could not sync MLS data.</p>
       <p className="mt-2 text-sm">{loadError}</p>
