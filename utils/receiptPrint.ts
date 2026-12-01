@@ -39,11 +39,20 @@ export const getThermalPageHeightMm = (contentHeightPx: number): number => {
 };
 
 export const getReceiptPageSize = (receiptSize: ReceiptSize, thermalPageHeightMm: number): string => {
-  if (receiptSize === 'A4') return 'A4';
+  // Always print portrait. A printer driver or print dialog left in landscape
+  // rotates a tall receipt into a wide page, which stalls the Windows print
+  // preview. Named page sizes accept the orientation keyword directly.
+  if (receiptSize === 'A4') return 'A4 portrait';
 
   const safeHeightMm = Number.isFinite(thermalPageHeightMm)
     ? Math.max(20, Math.ceil(thermalPageHeightMm))
     : 20;
+  const widthMm = getThermalPaperWidthMm(receiptSize);
+  // Length-based page sizes cannot take an orientation keyword, so express the
+  // page as an explicitly portrait rectangle: the height must exceed the roll
+  // width, otherwise a short receipt becomes a wide landscape page that the
+  // printer cannot reconcile.
+  const portraitHeightMm = Math.max(widthMm + 1, safeHeightMm);
 
-  return `${getThermalPaperWidthMm(receiptSize)}mm ${safeHeightMm}mm`;
+  return `${widthMm}mm ${portraitHeightMm}mm`;
 };

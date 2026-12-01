@@ -10,8 +10,8 @@ import {
 } from './receiptPrint';
 
 describe('receipt print sizing', () => {
-  it('keeps A4 printing on A4 paper', () => {
-    expect(getReceiptPageSize('A4', 400)).toBe('A4');
+  it('keeps A4 printing on A4 paper in portrait', () => {
+    expect(getReceiptPageSize('A4', 400)).toBe('A4 portrait');
   });
 
   it('uses the physical roll width for both thermal formats', () => {
@@ -52,6 +52,11 @@ describe('receipt print sizing', () => {
 
   it('guards invalid or empty measurements with a small valid page', () => {
     expect(getThermalPageHeightMm(Number.NaN)).toBe(20);
-    expect(getReceiptPageSize('THERMAL_55MM', Number.POSITIVE_INFINITY)).toBe('58mm 20mm');
+    expect(getReceiptPageSize('THERMAL_55MM', Number.POSITIVE_INFINITY)).toBe('58mm 59mm');
+  });
+
+  it('always shapes a thermal page as portrait, even for a very short receipt', () => {
+    expect(getReceiptPageSize('THERMAL_55MM', 20)).toBe('58mm 59mm');
+    expect(getReceiptPageSize('THERMAL_80MM', 20)).toBe('80mm 81mm');
   });
 });
