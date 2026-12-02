@@ -253,18 +253,27 @@ const PatientsView: React.FC<PatientsViewProps> = ({
     return map;
   }, [treatmentRecords]);
 
-  // Compute last visit date per patient from appointments
+  // "Last Visit" is the last date the patient was actually seen: a completed
+  // appointment or a charted treatment on or before today. Scheduled and
+  // cancelled appointments are intentions, not visits, so a future booking can
+  // never show up as a past visit. This mirrors public.patient_last_visits, the
+  // function the paginated rows and the appointment tab read.
   const patientLastVisitMap = useMemo(() => {
     const map = new Map<string, string>();
-    appointments.forEach((apt) => {
-      if (!apt.patient_id || !apt.date) return;
-      const existing = map.get(apt.patient_id);
-      if (!existing || apt.date > existing) {
-        map.set(apt.patient_id, apt.date);
+    const record = (patientId?: string | null, date?: string) => {
+      if (!patientId || !date || date > todayISO) return;
+      const existing = map.get(patientId);
+      if (!existing || date > existing) {
+        map.set(patientId, date);
       }
+    };
+    appointments.forEach((appointment) => {
+      if (appointment.status !== 'Completed') return;
+      record(appointment.patient_id, appointment.date);
     });
+    treatmentRecords.forEach((treatment) => record(treatment.patient_id, treatment.date));
     return map;
-  }, [appointments]);
+  }, [appointments, treatmentRecords, todayISO]);
 
   const formatDate = (dateStr: string): string => {
     const d = new Date(dateStr + 'T00:00:00');

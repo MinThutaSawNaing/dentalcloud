@@ -23,6 +23,7 @@ import { chunkMonthlyReportPatientIds, type MonthlyReportSourceRecord } from '..
 import { chunkUniqueIds, mapWithConcurrency, REPORT_REQUEST_CONCURRENCY } from '../utils/reportBatching';
 import { normalizeMaterialCostPresetInputs, sortMaterialCostPresets } from '../utils/materialCostPresets';
 import { normalizeBranchReceiptIdentity } from '../utils/branchReceiptIdentity';
+import { createPatientLastVisitCache } from '../utils/patientLastVisitCache';
 import type { MlsEnrichmentProgress } from '../utils/mlsSyncProgress';
 import { loadOverviewRecords, type OverviewRecordRange } from './overviewRecords';
 
@@ -1254,6 +1255,7 @@ const completeAppointmentWithClinicalFee = async (
       if (legacyResult.error) {
         throw new Error(legacyResult.error.message);
       }
+      patientLastVisitCache.invalidate();
 
       return {
         appointmentId,
@@ -1268,6 +1270,7 @@ const completeAppointmentWithClinicalFee = async (
   }
 
   const row = getJoinedOne(data);
+  patientLastVisitCache.invalidate();
   return {
     appointmentId: row?.id || appointmentId,
     feeStatus: row?.clinical_fee_status || 'NOT_APPLICABLE',
@@ -1577,6 +1580,29 @@ const fallbackBranchReceiptIdentity = async (locationId: string): Promise<Branch
     settingsUpdatedAt: null
   };
 };
+
+// "Last Visit" is a per-patient value that the appointment tab asks for page by
+// page. The RPC is lean, and this memo keeps repeat lookups off the network
+// entirely: paging, filtering and tab switches only fetch patients that were
+// never loaded, and a saved visit invalidates the affected dates.
+const LAST_VISIT_RPC = 'patient_last_visits';
+const patientLastVisitCache = createPatientLastVisitCache({
+  fetchLastVisits: async (locationId, patientIds) => {
+    const { data, error } = await supabase.rpc(LAST_VISIT_RPC, {
+      p_location_id: locationId || null,
+      p_patient_ids: patientIds
+    });
+    if (error) {
+      throw new Error(isMissingFunctionError(error, LAST_VISIT_RPC)
+        ? 'Patient last visits are not installed yet. Apply the reliable last visit migration.'
+        : error.message);
+    }
+    return (data || []).reduce((map: Record<string, string | null>, row: any) => {
+      if (row?.patient_id) map[row.patient_id] = row.last_visit || null;
+      return map;
+    }, {});
+  }
+});
 
 export const api = {
   branchReceiptIdentity: {
@@ -1985,6 +2011,20 @@ export const api = {
         treatments: Array.isArray(row.treatments) ? row.treatments : [],
         doctorNames: Array.isArray(row.doctor_names) ? row.doctor_names.filter(Boolean) : []
       }));
+    },
+    // The appointment tab only needs the date. The lean RPC plus the per-patient
+    // memo above keeps paging, filtering and tab switches off the network once a
+    // patient has been loaded.
+    getLastVisits: async (
+      locationId: string | undefined,
+      patientIds: string[]
+    ): Promise<Record<string, string | null>> => {
+      return patientLastVisitCache.load(locationId ?? '', patientIds);
+    },
+    // Call after a visit is created, completed, rescheduled or deleted so the
+    // next lookup re-reads the affected patients instead of waiting for the TTL.
+    invalidateLastVisits: (locationId?: string): void => {
+      patientLastVisitCache.invalidate(locationId);
     },
     getAll: async (locationId?: string, options?: { throwOnError?: boolean }): Promise<Patient[]> => {
       try {
@@ -2892,6 +2932,7 @@ export const api = {
         .eq('id', id);
 
       if (error) throw new Error(error.message);
+      patientLastVisitCache.invalidate();
     },
     updateCancellationOutcome: async (
       id: string,
@@ -3046,6 +3087,7 @@ export const api = {
         .single();
 
       if (error) throw new Error(error.message);
+      patientLastVisitCache.invalidate();
 
       const originalDate = existingAppointment.date;
       const newDate = data.date ?? result.date;
@@ -3126,6 +3168,7 @@ export const api = {
         .eq('id', id);
 
       if (error) throw new Error(error.message);
+      patientLastVisitCache.invalidate();
     },
     cleanupOld: async (daysOld: number = 4, locationId?: string): Promise<number> => {
       const cutoffDate = new Date();

@@ -128,9 +128,11 @@ const AppointmentsView: React.FC<AppointmentsViewProps> = ({
   const doctorCorrectionPreviewRequestRef = useRef(0);
   const itemsPerPage = 100;
 
-  // The Patients tab shows a branch-wide "Last Visit" per patient. The
-  // appointment page only holds the filtered rows, so the same bounded summary
-  // query is reused here to keep both tabs in agreement.
+  // The Patients tab shows "Last Visit" as the last date the patient was actually
+  // treated (a completed appointment or a charted treatment), never a future
+  // Scheduled slot. The lean RPC is memoised per patient inside the API layer, so
+  // paging, filtering and tab switches only request patients this session has not
+  // loaded yet.
   const lastVisitPatientIds = useMemo(() => {
     const ids = new Set<string>();
     appointments.forEach((appointment) => {
@@ -139,7 +141,9 @@ const AppointmentsView: React.FC<AppointmentsViewProps> = ({
     return Array.from(ids).slice(0, 100);
   }, [appointments]);
   const lastVisitLookupKey = useMemo(
-    () => appointments.map((appointment) => `${appointment.patient_id || ''}@${appointment.date || ''}`).join('|'),
+    () => appointments
+      .map((appointment) => `${appointment.patient_id || ''}@${appointment.date || ''}@${appointment.status}`)
+      .join('|'),
     [appointments]
   );
   const [lastVisitByPatientId, setLastVisitByPatientId] = useState<Record<string, string | null>>({});
@@ -149,14 +153,10 @@ const AppointmentsView: React.FC<AppointmentsViewProps> = ({
     if (!activeLocationId || lastVisitPatientIds.length === 0) return;
     let cancelled = false;
     setLastVisitLoading(true);
-    api.patients.getDirectorySummaries(activeLocationId, lastVisitPatientIds)
-      .then((summaries) => {
+    api.patients.getLastVisits(activeLocationId, lastVisitPatientIds)
+      .then((lastVisits) => {
         if (cancelled) return;
-        setLastVisitByPatientId((previous) => {
-          const next = { ...previous };
-          summaries.forEach((summary) => { next[summary.patientId] = summary.lastVisit; });
-          return next;
-        });
+        setLastVisitByPatientId((previous) => ({ ...previous, ...lastVisits }));
       })
       .catch((error) => {
         // Last visit is supporting context, so a failed lookup must never block the tab.
