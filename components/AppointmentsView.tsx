@@ -7,6 +7,7 @@ import { parseAppointmentClinicalFocus } from '../utils/appointmentClinicalFocus
 import { compareAppointmentStatus } from '../utils/appointmentSorting';
 import { type Currency } from '../utils/currency';
 import { formatDoctorName } from '../utils/doctorName';
+import { api } from '../services/api';
 import Pagination from './Pagination';
 import { ConfirmDialog, Modal } from './Shared';
 import ExportMenu from './ExportMenu';
@@ -16,6 +17,7 @@ import { SearchableSelect } from './SearchableSelect';
 interface AppointmentsViewProps {
   appointments: Appointment[];
   patients: Patient[];
+  activeLocationId?: string;
   doctors?: Pick<Doctor, 'id' | 'name'>[];
   treatmentTypes?: TreatmentType[];
   loading: boolean;
@@ -68,6 +70,7 @@ interface AppointmentsViewProps {
 const AppointmentsView: React.FC<AppointmentsViewProps> = ({
   appointments,
   patients,
+  activeLocationId,
   doctors = [],
   treatmentTypes = [],
   loading,
@@ -124,6 +127,46 @@ const AppointmentsView: React.FC<AppointmentsViewProps> = ({
   const [doctorCorrectionRequestToken, setDoctorCorrectionRequestToken] = useState('');
   const doctorCorrectionPreviewRequestRef = useRef(0);
   const itemsPerPage = 100;
+
+  // The Patients tab shows a branch-wide "Last Visit" per patient. The
+  // appointment page only holds the filtered rows, so the same bounded summary
+  // query is reused here to keep both tabs in agreement.
+  const lastVisitPatientIds = useMemo(() => {
+    const ids = new Set<string>();
+    appointments.forEach((appointment) => {
+      if (appointment.patient_id) ids.add(appointment.patient_id);
+    });
+    return Array.from(ids).slice(0, 100);
+  }, [appointments]);
+  const lastVisitLookupKey = useMemo(
+    () => appointments.map((appointment) => `${appointment.patient_id || ''}@${appointment.date || ''}`).join('|'),
+    [appointments]
+  );
+  const [lastVisitByPatientId, setLastVisitByPatientId] = useState<Record<string, string | null>>({});
+  const [lastVisitLoading, setLastVisitLoading] = useState(false);
+
+  useEffect(() => {
+    if (!activeLocationId || lastVisitPatientIds.length === 0) return;
+    let cancelled = false;
+    setLastVisitLoading(true);
+    api.patients.getDirectorySummaries(activeLocationId, lastVisitPatientIds)
+      .then((summaries) => {
+        if (cancelled) return;
+        setLastVisitByPatientId((previous) => {
+          const next = { ...previous };
+          summaries.forEach((summary) => { next[summary.patientId] = summary.lastVisit; });
+          return next;
+        });
+      })
+      .catch((error) => {
+        // Last visit is supporting context, so a failed lookup must never block the tab.
+        if (!cancelled) console.warn('Could not load patient last-visit dates:', error);
+      })
+      .finally(() => {
+        if (!cancelled) setLastVisitLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [activeLocationId, lastVisitLookupKey, lastVisitPatientIds]);
 
   const toLocalISODate = (date: Date) => {
     const year = date.getFullYear();
@@ -218,6 +261,35 @@ const AppointmentsView: React.FC<AppointmentsViewProps> = ({
 
   const formatDoctorDisplayName = (doctorName?: string | null) => {
     return formatDoctorName(doctorName);
+  };
+
+  // One shared "Last Visit" renderer so the table, cards and calendar agree.
+  const renderLastVisitValue = (appointment: Appointment, compact = false) => {
+    if (!appointment.patient_id) {
+      return <span className="text-gray-300">-</span>;
+    }
+    const lastVisit = lastVisitByPatientId[appointment.patient_id];
+    if (lastVisit) {
+      return (
+        <span className={`inline-flex items-center gap-1 rounded-full border border-teal-200 bg-teal-50 font-semibold text-teal-700 ${compact ? 'px-1.5 py-0.5 text-[10px]' : 'px-2 py-0.5 text-[11px]'}`}>
+          <Calendar size={compact ? 9 : 10} className="text-teal-500" />
+          {formatDateDDMMYYYY(lastVisit)}
+        </span>
+      );
+    }
+    if (lastVisitLoading) return <span className="text-[11px] text-gray-400">Loading…</span>;
+    if (lastVisit === null) return <span className="text-[11px] text-gray-400 italic">No visits</span>;
+    return <span className="text-[11px] text-gray-400">-</span>;
+  };
+
+  const renderLastVisitLine = (appointment: Appointment) => {
+    if (!appointment.patient_id) return null;
+    return (
+      <div className="mt-1 flex flex-wrap items-center gap-1 text-[11px] md:text-xs text-gray-500">
+        <span className="font-semibold uppercase tracking-wide text-gray-400">Last Visit:</span>
+        {renderLastVisitValue(appointment, true)}
+      </div>
+    );
   };
 
   const getStatusColor = (status: string) => {
@@ -940,6 +1012,7 @@ const AppointmentsView: React.FC<AppointmentsViewProps> = ({
                                   </p>
                                 )}
                                 <p className="text-xs text-gray-600 mt-1">{appointment.type || 'Checkup'}</p>
+                                {renderLastVisitLine(appointment)}
                               </div>
                               <span className={`px-2 py-0.5 rounded text-[10px] font-bold border uppercase tracking-wider ${getStatusColor(appointment.status)}`}>
                                 {appointment.status}
@@ -990,6 +1063,7 @@ const AppointmentsView: React.FC<AppointmentsViewProps> = ({
                                   </p>
                                 )}
                                 <p className="text-xs text-gray-600 mt-1">{appointment.type || 'Checkup'}</p>
+                                {renderLastVisitLine(appointment)}
                               </div>
                               <span className={`px-2 py-0.5 rounded text-[10px] font-bold border uppercase tracking-wider ${getStatusColor(appointment.status)}`}>
                                 {appointment.status}
@@ -1007,7 +1081,7 @@ const AppointmentsView: React.FC<AppointmentsViewProps> = ({
                 return (
                   <div className="rounded-2xl border border-indigo-200 bg-white shadow-sm overflow-hidden">
                     <div role="region" aria-label="Appointments table" tabIndex={0} className="table-scroll">
-                      <table className="min-w-[960px] w-full text-sm">
+                      <table className="min-w-[1040px] w-full text-sm">
                         <thead className="bg-indigo-50 border-b border-indigo-200">
                           <tr className="text-indigo-700">
                             <th className="sticky top-0 z-20 bg-indigo-50 px-3 py-3 text-left font-bold uppercase text-xs tracking-wide">No.</th>
@@ -1015,6 +1089,12 @@ const AppointmentsView: React.FC<AppointmentsViewProps> = ({
                             <th className="sticky top-0 z-20 bg-indigo-50 px-3 py-3 text-left font-bold uppercase text-xs tracking-wide">Date</th>
                             <th className="sticky top-0 z-20 bg-indigo-50 px-3 py-3 text-left font-bold uppercase text-xs tracking-wide">Time</th>
                             <th className="sticky top-0 z-20 bg-indigo-50 px-3 py-3 text-left font-bold uppercase text-xs tracking-wide">Pt Name</th>
+                            <th className="sticky top-0 z-20 bg-indigo-50 px-3 py-3 text-left font-bold uppercase text-xs tracking-wide text-teal-700">
+                              <div className="flex items-center gap-1.5">
+                                <Calendar size={12} className="text-teal-500" />
+                                Last Visit
+                              </div>
+                            </th>
                             <th className="sticky top-0 z-20 bg-indigo-50 px-3 py-3 text-left font-bold uppercase text-xs tracking-wide">Tx</th>
                             <th className="sticky top-0 z-20 bg-indigo-50 px-3 py-3 text-left font-bold uppercase text-xs tracking-wide">Status</th>
                             <th className="sticky top-0 z-20 bg-indigo-50 px-3 py-3 text-left font-bold uppercase text-xs tracking-wide">Actions</th>
@@ -1023,7 +1103,7 @@ const AppointmentsView: React.FC<AppointmentsViewProps> = ({
                         <tbody>
                           {tableRows.length === 0 ? (
                             <tr>
-                              <td colSpan={8} className="px-3 py-8 text-center text-gray-400 italic">
+                              <td colSpan={9} className="px-3 py-8 text-center text-gray-400 italic">
                                 No appointments found{dateQuickFilter === 'all' ? '.' : ` for ${dateQuickFilter}.`}
                               </td>
                             </tr>
@@ -1052,6 +1132,7 @@ const AppointmentsView: React.FC<AppointmentsViewProps> = ({
                                       </div>
                                     )}
                                   </td>
+                                  <td className="px-3 py-3 align-top whitespace-nowrap">{renderLastVisitValue(appointment)}</td>
                                   <td className="px-3 py-3 align-top text-gray-700">{appointment.type || 'Checkup'}</td>
                                   <td className="px-3 py-3 align-top">
                                     <select
@@ -1247,6 +1328,7 @@ const AppointmentsView: React.FC<AppointmentsViewProps> = ({
                                 Focus: {clinicalPlan.clinicalFocus}
                               </div>
                             )}
+                            {renderLastVisitLine(appointment)}
                           </div>
                           <div className="flex flex-wrap items-center gap-1.5 md:gap-2 flex-shrink-0">
                             {renderAppointmentActionButtons(appointment, true)}

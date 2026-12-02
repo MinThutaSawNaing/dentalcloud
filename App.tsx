@@ -5810,6 +5810,7 @@ const App: React.FC = () => {
             {currentView === 'appointments' && canAccessView('appointments') && <AppointmentsView
                 appointments={appointmentPageAppointments}
                 patients={patients}
+                activeLocationId={currentLocationId || undefined}
                 doctors={doctors}
                 treatmentTypes={treatmentTypes}
                 loading={appointmentPageLoading}
