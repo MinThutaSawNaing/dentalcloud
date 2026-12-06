@@ -91,7 +91,7 @@ import { dataCache } from './utils/dataCache';
 import { mergePatientsById } from './utils/patientMerge';
 import type { SelectedMedicineCharge } from './components/MedicineSelectionModal';
 import { formatPaymentAllocations, formatPaymentMethod, getPaymentAllocationTotal, getPaymentHeaderMethod, isSelectablePaymentMethod, normalizePaymentAllocations, normalizePaymentMethod, PAYMENT_METHOD_OPTIONS, validatePaymentAllocations } from './utils/paymentMethods';
-import { buildLegacyPaymentReceiptSnapshot, buildPaymentReceiptSnapshot, getUncapturedMedicineSalesForReceipt, mergeTreatmentRecordsById, normalizePaymentReceiptSnapshot, removePatientTreatmentRecords, removeTreatmentRecordById } from './utils/paymentReceipt';
+import { buildLegacyPaymentReceiptSnapshot, buildPaymentReceiptSnapshot, getOutstandingPreviousTreatments, getUncapturedMedicineSalesForReceipt, mergeTreatmentRecordsById, normalizePaymentReceiptSnapshot, removePatientTreatmentRecords, removeTreatmentRecordById } from './utils/paymentReceipt';
 import { buildTreatmentDoctorLookup } from './utils/receiptDoctors';
 import { hasRecordedServiceFeeForVisit } from './utils/serviceFee';
 import { getPaymentDedupeKey } from './utils/paymentTreatmentAllocation';
@@ -3444,6 +3444,21 @@ const App: React.FC = () => {
     await fetchGlobalRecords(true);
   };
 
+  const handlePaymentVoided = async ({ paymentId, patientId, newBalance }: { paymentId: string; patientId: string; newBalance: number }) => {
+    const removePayment = (items: PaymentRecord[]) => items.filter((payment) => payment.id !== paymentId);
+    setPaymentRecords(removePayment);
+    setPatientPaymentRecords(removePayment);
+    setAuditPayments(removePayment);
+    setDashboardPayments(removePayment);
+    setAssistantPaymentRecords(removePayment);
+    setPatients((prev) => prev.map((patient) => patient.id === patientId ? { ...patient, balance: newBalance } : patient));
+    setDashboardPatients((prev) => prev.map((patient) => patient.id === patientId ? { ...patient, balance: newBalance } : patient));
+    if (selectedPatient?.id === patientId) setSelectedPatient({ ...selectedPatient, balance: newBalance });
+    invalidateMaterialCostCaches();
+    setAuditRefreshKey((key) => key + 1);
+    await fetchGlobalRecords(true);
+  };
+
   const checkDuplicatePatientDraft = async (params: {
     phone?: string | null;
     age?: number | string | null;
@@ -4942,17 +4957,39 @@ const App: React.FC = () => {
       // These reads are independent prerequisites for the payment snapshot.
       // Starting them together removes one network round trip from the critical
       // path without changing the atomic payment RPC or its validation.
-      const [authoritativeTreatmentHistory, paymentReceiptIdentity] = await Promise.all([
-        selectedPaymentTreatments.length > 0
+      const hasPreviousBalance = paymentDraft.previousBalance > 0;
+      const [authoritativeTreatmentHistory, paymentReceiptIdentity, previousPayments] = await Promise.all([
+        selectedPaymentTreatments.length > 0 || hasPreviousBalance
           ? api.treatments.getHistory(selectedPatient.id, { includeCommissionEntries: false })
+            .catch((error) => {
+              if (selectedPaymentTreatments.length > 0) throw error;
+              console.warn('Previous treatment references could not be loaded:', error);
+              return [] as ClinicalRecord[];
+            })
           : Promise.resolve([] as ClinicalRecord[]),
-        getReceiptIdentityForLocation(collectionLocationId)
+        getReceiptIdentityForLocation(collectionLocationId),
+        hasPreviousBalance
+          ? api.finance.getPayments(undefined, { patientId: selectedPatient.id, includeCorrections: false, includeEnrichment: false })
+            .catch((error) => {
+              console.warn('Previous payment history could not be loaded for receipt references:', error);
+              return null;
+            })
+          : Promise.resolve(null)
       ]);
       const authoritativePaymentTreatments = validateAuthoritativePaymentTreatments(
         selectedPaymentTreatments,
         authoritativeTreatmentHistory,
         selectedPatient.id
       );
+      const previousTreatments = hasPreviousBalance && previousPayments
+        ? getOutstandingPreviousTreatments({
+            patientId: selectedPatient.id,
+            receiptDate: paymentDate,
+            treatments: authoritativeTreatmentHistory,
+            payments: previousPayments,
+            currentTreatmentIds: authoritativePaymentTreatments.map((treatment) => treatment.id)
+          })
+        : [];
       const provisionalReceiptSnapshot = buildPaymentReceiptSnapshot({
         patient: selectedPatient,
         amountPaid: paymentAmountTendered,
@@ -4967,6 +5004,7 @@ const App: React.FC = () => {
         serviceFeeAmount: paymentServiceFeeAmount,
         serviceFeeCategory: paymentDraft.serviceFeeCategory,
         treatments: authoritativePaymentTreatments,
+        previousTreatments,
         medicines: matchedMedicineSales,
         clinic: buildReceiptClinicContext(paymentReceiptIdentity)
       });
@@ -5004,6 +5042,7 @@ const App: React.FC = () => {
         serviceFeeAmount: paymentServiceFeeAmount,
         serviceFeeCategory: paymentDraft.serviceFeeCategory,
         treatments: authoritativePaymentTreatments,
+        previousTreatments,
         medicines: matchedMedicineSales,
         clinic: buildReceiptClinicContext(paymentReceiptIdentity)
       });
@@ -5945,7 +5984,7 @@ const App: React.FC = () => {
               onRefresh={async () => { invalidateMaterialCostCaches(); setMlsSyncError(null); }}
               onCostsSaved={refreshMlsAfterCostSave}
             />)}
-            {currentView === 'records' && canAccessView('records') && <RecordsView records={auditRecords} appointments={auditAppointments} rescheduleLogs={auditRescheduleLogs} payments={auditPayments} loading={auditLoading} loadError={auditLoadError} onQueryChange={databaseFilteredDirectories ? loadDatabaseAuditLog : loadAuditLog} legacyPaymentsNotice={databaseFilteredDirectories && !isDoctor && readPaymentRecords().some((payment) => payment.location_id === currentLocationId)} directoryMeta={databaseFilteredDirectories ? auditDirectoryMeta : undefined} displayRows={databaseFilteredDirectories ? auditDisplayRows : undefined} onExportAll={databaseFilteredDirectories ? exportAuditLog : undefined} onRefresh={() => setAuditRefreshKey((key) => key + 1)} onDeleteAll={isDoctor ? () => alert('Doctor accounts cannot delete patient records.') : handleDeleteAllRecords} currency={currency} isDoctor={isDoctor} initialFilter={recordsInitialFilter} onOpenPaymentReceipt={handleOpenStoredPaymentReceipt} canEditPayments={isAdmin && !isDoctor} onPaymentCorrected={handlePaymentCorrected} cacheScope={getClinicCacheScope()} cacheRevision={materialCostCacheRevision} />}
+            {currentView === 'records' && canAccessView('records') && <RecordsView records={auditRecords} appointments={auditAppointments} rescheduleLogs={auditRescheduleLogs} payments={auditPayments} loading={auditLoading} loadError={auditLoadError} onQueryChange={databaseFilteredDirectories ? loadDatabaseAuditLog : loadAuditLog} legacyPaymentsNotice={databaseFilteredDirectories && !isDoctor && readPaymentRecords().some((payment) => payment.location_id === currentLocationId)} directoryMeta={databaseFilteredDirectories ? auditDirectoryMeta : undefined} displayRows={databaseFilteredDirectories ? auditDisplayRows : undefined} onExportAll={databaseFilteredDirectories ? exportAuditLog : undefined} onRefresh={() => setAuditRefreshKey((key) => key + 1)} onDeleteAll={isDoctor ? () => alert('Doctor accounts cannot delete patient records.') : handleDeleteAllRecords} currency={currency} isDoctor={isDoctor} initialFilter={recordsInitialFilter} onOpenPaymentReceipt={handleOpenStoredPaymentReceipt} canEditPayments={isAdmin && !isDoctor} onPaymentCorrected={handlePaymentCorrected} onPaymentVoided={handlePaymentVoided} cacheScope={getClinicCacheScope()} cacheRevision={materialCostCacheRevision} />}
             {currentView === 'inventory' && canAccessView('inventory') && <InventoryView medicines={medicines} topSelling={topSellingMedicines} loading={loading} syncProgress={(!medicinesReady && initialSyncActive) ? initialSyncProgress : null} currency={currency} onRefresh={() => fetchMedicines(true)} onAdd={() => {setEditingMedicine(null); setNewMedicineData({ name: '', description: '', unit: 'pack', item_type: 'Medicine', price: 0, stock: 0, min_stock: 0, quantity_step: 1, category: '' }); setShowMedicineModal(true)}} onEdit={(med) => {setEditingMedicine(med); setNewMedicineData(med); setShowMedicineModal(true)}} onDelete={handleDeleteMedicine} />}
             {currentView === 'expenses' && canAccessView('expenses') && (
               <ExpensesView

@@ -3,6 +3,7 @@ import type { ClinicalRecord, Patient, PaymentRecord } from '../types';
 import {
   buildLegacyPaymentReceiptSnapshot,
   buildPaymentReceiptSnapshot,
+  getOutstandingPreviousTreatments,
   getReceiptTreatmentAllocationAmount,
   getUncapturedMedicineSalesForReceipt,
   mergeTreatmentRecordsById,
@@ -259,6 +260,46 @@ describe('paymentReceipt', () => {
       serviceFeeCategory: null,
       recordedByUserName: 'Nurse Hla'
     });
+  });
+
+  it('stores only still-outstanding previous treatment names for later reprints', () => {
+    const treatments = [
+      { id: 'paid-retainer', location_id: 'branch-1', patient_id: 'patient-1', teeth: [], description: 'Retainer', cost: 350_000, date: '2026-10-01' },
+      { id: 'older-crown', location_id: 'branch-1', patient_id: 'patient-1', teeth: [], description: 'Crown', cost: 500_000, date: '2026-11-01' },
+      { id: 'new-follow-up', location_id: 'branch-1', patient_id: 'patient-1', teeth: [], description: 'Follow Up', cost: 0, date: '2026-12-06' }
+    ] as ClinicalRecord[];
+    const payments = [
+      { id: 'pay-retainer', patientId: 'patient-1', amount: 350_000, date: '2026-10-01', type: 'FULL', remainingBalance: 0, treatmentIds: ['paid-retainer'] },
+      { id: 'pay-crown', patientId: 'patient-1', amount: 100_000, date: '2026-11-02', type: 'PARTIAL', remainingBalance: 400_000, treatmentIds: ['older-crown'] }
+    ] as PaymentRecord[];
+    const previousTreatments = getOutstandingPreviousTreatments({
+      patientId: 'patient-1', receiptDate: '2026-12-06', treatments, payments, currentTreatmentIds: ['new-follow-up']
+    });
+    expect(previousTreatments).toEqual([{ id: 'older-crown', date: '2026-11-01', description: 'Crown' }]);
+
+    const snapshot = buildPaymentReceiptSnapshot({
+      patient: { id: 'patient-1', location_id: 'branch-1', name: 'Patient', email: '', phone: '', balance: 400_000, loyalty_points: 0 },
+      amountPaid: 200_000, paymentMethod: 'CASH', paymentDate: '2026-12-06', receiptNumber: 'REC-OLD-BALANCE',
+      balanceBefore: 400_000, balanceAfter: 200_000, paymentStatus: 'PARTIAL',
+      treatments: [treatments[2]], previousTreatments, clinic
+    });
+    expect(normalizePaymentReceiptSnapshot(snapshot)?.previousTreatments).toEqual(previousTreatments);
+  });
+
+  it('does not assign a payment for a missing linked treatment to another old treatment', () => {
+    const treatments = [{
+      id: 'old-crown', location_id: 'branch-1', patient_id: 'patient-1', teeth: [],
+      description: 'Crown', cost: 500_000, date: '2026-11-01'
+    }] as ClinicalRecord[];
+    const payments = [{
+      id: 'payment-for-undone-treatment', patientId: 'patient-1', amount: 500_000,
+      date: '2026-11-02', type: 'FULL', remainingBalance: 0,
+      treatmentIds: ['undone-treatment']
+    }] as PaymentRecord[];
+
+    expect(getOutstandingPreviousTreatments({
+      patientId: 'patient-1', receiptDate: '2026-12-06', treatments, payments, currentTreatmentIds: []
+    })).toEqual([{ id: 'old-crown', date: '2026-11-01', description: 'Crown' }]);
   });
 
   it('normalizes persisted receipt snapshot JSON', () => {

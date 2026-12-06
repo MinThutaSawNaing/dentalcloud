@@ -172,6 +172,17 @@ const Receipt: React.FC<ReceiptProps> = ({
       ? 'Old Patient Service Fee'
       : 'Service Fee';
   const grandTotal = totalTreatmentCost + totalMedicineCost + paymentServiceFeeAmount;
+  // A balance collection can include no new chargeable treatment. The unpaid
+  // amount brought forward is still part of the amount due on this receipt.
+  const previousTreatmentBalance = paymentSnapshot
+    ? Math.max(0, Math.round((paymentSnapshot.payment.balanceBefore - grandTotal) * 100) / 100)
+    : 0;
+  const previousTreatmentReferences = previousTreatmentBalance > 0
+    ? paymentSnapshot?.previousTreatments || []
+    : [];
+  const previousBalanceLabel = previousTreatmentReferences.length > 0
+    ? 'Previous Treatment Balance'
+    : 'Previous Account Balance';
   const totalPaid = paymentSnapshot?.payment.amountPaid || paymentAmount || 0;
   const receiptPaymentAllocations = normalizePaymentAllocations(
     paymentSnapshot?.payment.allocations || paymentAllocations,
@@ -278,14 +289,15 @@ const Receipt: React.FC<ReceiptProps> = ({
           </tr>
         </thead>
         <tbody>
-          {receiptTreatments.length === 0 ? (
+          {receiptTreatments.length === 0 && previousTreatmentBalance === 0 ? (
             <tr>
               <td colSpan={7} className="py-6 text-center text-gray-500 italic" style={isPrint ? { padding: '24px 16px' } : undefined}>
                 No treatment services recorded
               </td>
             </tr>
           ) : (
-            receiptTreatments.map((treatment, index) => {
+            <>
+            {receiptTreatments.map((treatment, index) => {
               const pricing = getTreatmentPricing(treatment);
               return (
                 <tr key={index} className="border-b border-gray-200" style={isPrint ? { borderBottom: '1px solid #e5e7eb' } : undefined}>
@@ -322,7 +334,21 @@ const Receipt: React.FC<ReceiptProps> = ({
                   </td>
                 </tr>
               );
-            })
+            })}
+            {previousTreatmentBalance > 0 ? (
+              <tr className="border-b border-gray-200">
+                <td colSpan={6} className="py-3 px-4 text-sm font-semibold text-gray-900">
+                  {previousBalanceLabel} (brought forward)
+                  {previousTreatmentReferences.map((treatment) => (
+                    <div key={treatment.id} className="mt-1 text-xs font-normal text-gray-600">
+                      {treatment.description} · {formatShortDate(`${treatment.date}T00:00:00`)}
+                    </div>
+                  ))}
+                </td>
+                <td className="py-3 px-4 text-sm font-semibold text-gray-900 text-right">{formatCurrency(previousTreatmentBalance, effectiveCurrency)}</td>
+              </tr>
+            ) : null}
+            </>
           )}
         </tbody>
       </table>
@@ -403,10 +429,11 @@ const Receipt: React.FC<ReceiptProps> = ({
   const renderThermalServices = () => (
     <div style={{ marginBottom: '6px' }}>
       <div style={{ fontSize: thermalBaseFontSize, fontWeight: 700, marginBottom: '2px' }}>-- TREATMENT SERVICES --</div>
-      {receiptTreatments.length === 0 ? (
+      {receiptTreatments.length === 0 && previousTreatmentBalance === 0 ? (
         <div style={{ fontSize: thermalSmallFontSize, fontStyle: 'italic', color: '#666' }}>No treatment services recorded</div>
       ) : (
-        receiptTreatments.map((treatment, idx) => {
+        <>
+        {receiptTreatments.map((treatment, idx) => {
           const pricing = getTreatmentPricing(treatment);
           return (
             <div key={idx} style={{ marginBottom: '3px' }}>
@@ -433,7 +460,14 @@ const Receipt: React.FC<ReceiptProps> = ({
               )}
             </div>
           );
-        })
+        })}
+        {previousTreatmentBalance > 0 ? thermalLine(`${previousBalanceLabel}:`, formatCurrency(previousTreatmentBalance, effectiveCurrency)) : null}
+        {previousTreatmentReferences.map((treatment) => (
+          <div key={treatment.id} style={{ fontSize: thermalSmallFontSize, paddingLeft: '5px', overflowWrap: 'anywhere' }}>
+            {treatment.description} ({formatShortDate(`${treatment.date}T00:00:00`)})
+          </div>
+        ))}
+        </>
       )}
     </div>
   );
@@ -1024,9 +1058,15 @@ const Receipt: React.FC<ReceiptProps> = ({
                   <span className="text-sm font-semibold text-gray-900">{formatCurrency(paymentServiceFeeAmount, effectiveCurrency)}</span>
                 </div>
               ) : null}
+              {previousTreatmentBalance > 0 ? (
+                <div className="flex justify-between py-2 border-b border-gray-300">
+                  <span className="text-sm font-semibold text-gray-700">{previousBalanceLabel}:</span>
+                  <span className="text-sm font-semibold text-gray-900">{formatCurrency(previousTreatmentBalance, effectiveCurrency)}</span>
+                </div>
+              ) : null}
               <div className="flex justify-between py-2 border-b border-gray-300">
-                <span className="text-sm font-semibold text-gray-700">Subtotal:</span>
-                <span className="text-sm font-semibold text-gray-900">{formatCurrency(grandTotal, effectiveCurrency)}</span>
+                <span className="text-sm font-semibold text-gray-700">Total Due:</span>
+                <span className="text-sm font-semibold text-gray-900">{formatCurrency(paymentSnapshot.payment.balanceBefore, effectiveCurrency)}</span>
               </div>
               <div className="flex justify-between py-2 border-b border-gray-300">
                 <span className="text-sm font-semibold text-gray-700">Payment Received:</span>
@@ -1050,6 +1090,7 @@ const Receipt: React.FC<ReceiptProps> = ({
                 <span className="text-slate-500">Payment Method</span>
                 <span className="font-semibold text-slate-900">{formatPaymentMethod(paymentSnapshot.payment.method)}</span>
               </div>
+              {receiptPaymentAllocations.length > 1 ? renderPaymentAllocationRows() : null}
               <div className="flex justify-between gap-4">
                 <span className="text-slate-500">Payment Date</span>
                 <span className="font-semibold text-slate-900">{displayDate}</span>
@@ -1166,8 +1207,9 @@ const Receipt: React.FC<ReceiptProps> = ({
           {thermalLine('Medicines & Items:', formatCurrency(totalMedicineStandardCost, effectiveCurrency))}
           {totalMedicineDiscount > 0 ? thermalLine('Item Discount:', `-${formatCurrency(totalMedicineDiscount, effectiveCurrency)}`, undefined, { color: '#15803d' }) : null}
           {paymentServiceFeeAmount > 0 ? thermalLine(`${paymentServiceFeeLabel}:`, formatCurrency(paymentServiceFeeAmount, effectiveCurrency)) : null}
+          {previousTreatmentBalance > 0 ? thermalLine(`${previousBalanceLabel}:`, formatCurrency(previousTreatmentBalance, effectiveCurrency)) : null}
           {thermalDivider()}
-          {thermalLine('Subtotal:', formatCurrency(grandTotal, effectiveCurrency), undefined, { fontWeight: 700 })}
+          {thermalLine('Total Due:', formatCurrency(paymentSnapshot.payment.balanceBefore, effectiveCurrency), undefined, { fontWeight: 700 })}
           {thermalLine('Payment Received:', `-${formatCurrency(paymentSnapshot.payment.amountPaid, effectiveCurrency)}`, undefined, { color: '#16a34a' })}
         </div>
 
@@ -1175,6 +1217,7 @@ const Receipt: React.FC<ReceiptProps> = ({
         <div style={{ marginBottom: '6px', fontSize: thermalSmallFontSize, lineHeight: '1.35' }}>
           <div style={{ fontSize: thermalLineFontSize, fontWeight: 700, marginBottom: '3px', letterSpacing: '0.3px' }}>-- PAYMENT DETAILS --</div>
           {thermalLine('Method:', formatPaymentMethod(paymentSnapshot.payment.method))}
+          {receiptPaymentAllocations.length > 1 ? renderThermalPaymentAllocations() : null}
           {thermalLine('Status:', paymentSnapshot.payment.status === 'FULL' ? 'Paid in Full' : 'Partial Payment')}
           {paymentServiceFeeAmount > 0 ? thermalLine('Fee:', `${paymentServiceFeeLabel} ${formatCurrency(paymentServiceFeeAmount, effectiveCurrency)}`) : null}
           {paymentSnapshot.payment.recordedByUserName ? thermalLine('Recorded By:', paymentSnapshot.payment.recordedByUserName) : null}

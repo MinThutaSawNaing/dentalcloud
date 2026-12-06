@@ -33,6 +33,7 @@ interface RecordsViewProps {
   onOpenPaymentReceipt?: (payment: PaymentRecord) => void;
   canEditPayments?: boolean;
   onPaymentCorrected?: (payment: PaymentRecord) => void | Promise<void>;
+  onPaymentVoided?: (result: { paymentId: string; patientId: string; newBalance: number }) => void | Promise<void>;
   loadError?: string | null;
   onQueryChange?: (query: AuditQuery) => void;
   legacyPaymentsNotice?: boolean;
@@ -45,7 +46,7 @@ interface RecordsViewProps {
   cacheRevision?: number;
 }
 
-const RecordsView: React.FC<RecordsViewProps> = ({ records, appointments = [], rescheduleLogs = [], payments = [], loading, onRefresh, onDeleteAll, currency, isDoctor = false, initialFilter = 'all', onOpenPaymentReceipt, canEditPayments = false, onPaymentCorrected, loadError = null, onQueryChange, legacyPaymentsNotice, displayRows, directoryMeta, onExportAll, cacheScope, cacheRevision = 0 }) => {
+const RecordsView: React.FC<RecordsViewProps> = ({ records, appointments = [], rescheduleLogs = [], payments = [], loading, onRefresh, onDeleteAll, currency, isDoctor = false, initialFilter = 'all', onOpenPaymentReceipt, canEditPayments = false, onPaymentCorrected, onPaymentVoided, loadError = null, onQueryChange, legacyPaymentsNotice, displayRows, directoryMeta, onExportAll, cacheScope, cacheRevision = 0 }) => {
   const desktopTableScrollRef = React.useRef<HTMLDivElement>(null);
   const [currentPage, setCurrentPage] = useState(1);
   const [showAll, setShowAll] = useState(false);
@@ -900,6 +901,9 @@ const RecordsView: React.FC<RecordsViewProps> = ({ records, appointments = [], r
         onClose={() => setEditingPayment(null)}
         onSaved={async (updatedPayment) => {
           await onPaymentCorrected?.(updatedPayment);
+        }}
+        onVoided={async (result) => {
+          await onPaymentVoided?.(result);
         }}
       />
 

@@ -7,12 +7,15 @@ import type {
   PaymentMethod,
   PaymentAllocation,
   PaymentReceiptMedicineLine,
+  PaymentReceiptPreviousTreatment,
   PaymentReceiptTreatmentLine
 } from '../types';
 import type { Currency } from './currency';
 import { getPaymentHeaderMethod, normalizePaymentAllocations, normalizePaymentMethod } from './paymentMethods';
 import { resolveReceiptHeaderTitle } from './receiptPreferences';
 import { resolveMedicineSalePricing } from './medicineSalePricing';
+import { dedupePaymentRecords, getPaymentTreatmentIds } from './paymentTreatmentAllocation';
+import { getPaymentServiceFeeAmount } from './serviceFee';
 
 type ReceiptClinicContext = {
   appName: string;
@@ -118,6 +121,84 @@ const normalizeMedicineLine = (value: any): PaymentReceiptMedicineLine | null =>
   };
 };
 
+const normalizePreviousTreatment = (value: any): PaymentReceiptPreviousTreatment | null => {
+  if (!value || typeof value !== 'object') return null;
+  const id = normalizeString(value.id);
+  const date = normalizeString(value.date);
+  const description = normalizeString(value.description);
+  return id && date && description ? { id, date, description } : null;
+};
+
+// Find treatments that still had an unpaid share before this collection. Prior
+// receipts do not store a per-treatment balance, so apply their treatment share
+// to explicitly linked lines first, then to the oldest outstanding treatment.
+// The receipt lists names as references, never a made-up amount per treatment.
+export const getOutstandingPreviousTreatments = (params: {
+  patientId: string;
+  receiptDate: string;
+  treatments: ClinicalRecord[];
+  payments: PaymentRecord[];
+  currentTreatmentIds: string[];
+}): PaymentReceiptPreviousTreatment[] => {
+  const currentIds = new Set(params.currentTreatmentIds);
+  const priorTreatments = params.treatments
+    .filter((treatment) => treatment.patient_id === params.patientId
+      && !currentIds.has(treatment.id)
+      && treatment.date <= params.receiptDate
+      && Number(treatment.cost) > 0)
+    .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+  const remaining = new Map(priorTreatments.map((treatment) => [treatment.id, Math.max(0, normalizeNumber(treatment.cost))]));
+  const byId = new Map(priorTreatments.map((treatment) => [treatment.id, treatment]));
+
+  dedupePaymentRecords(params.payments)
+    .filter((payment) => payment.patientId === params.patientId && payment.date <= params.receiptDate)
+    .sort((a, b) => a.date.localeCompare(b.date)
+      || String(a.createdAt || '').localeCompare(String(b.createdAt || ''))
+      || a.id.localeCompare(b.id))
+    .forEach((payment) => {
+      const collected = Math.max(0, normalizeNumber(payment.clearedAmount ?? payment.amount));
+      const medicineAmount = (payment.receiptSnapshot?.medicines || []).reduce(
+        (sum, medicine) => sum + Math.max(0, normalizeNumber(medicine.totalPrice)), 0
+      );
+      let available = Math.max(0, Math.round((collected - getPaymentServiceFeeAmount(payment) - medicineAmount) * 100) / 100);
+      if (available <= 0) return;
+
+      const linkedIds = getPaymentTreatmentIds(payment);
+      const explicitIds = linkedIds.filter((id) => {
+        const treatment = byId.get(id);
+        return treatment && treatment.date <= payment.date;
+      });
+      // A linked treatment may have been undone or may be absent from this
+      // history. Do not reassign that receipt to an unrelated older treatment.
+      if (linkedIds.length > 0 && explicitIds.length !== linkedIds.length) return;
+      const explicit = explicitIds.filter((id) => (remaining.get(id) || 0) > 0);
+      const explicitTotal = explicit.reduce((sum, id) => sum + (remaining.get(id) || 0), 0);
+      const explicitPayment = Math.min(available, explicitTotal);
+      let allocated = 0;
+      explicit.forEach((id, index) => {
+        const outstanding = remaining.get(id) || 0;
+        const share = index === explicit.length - 1
+          ? Math.min(outstanding, Math.round((explicitPayment - allocated) * 100) / 100)
+          : Math.min(outstanding, Math.round((explicitPayment * outstanding / explicitTotal) * 100) / 100);
+        remaining.set(id, Math.max(0, Math.round((outstanding - share) * 100) / 100));
+        allocated += share;
+      });
+      available = Math.max(0, Math.round((available - allocated) * 100) / 100);
+
+      for (const treatment of priorTreatments) {
+        if (treatment.date > payment.date || available <= 0) continue;
+        const outstanding = remaining.get(treatment.id) || 0;
+        const share = Math.min(outstanding, available);
+        remaining.set(treatment.id, Math.max(0, Math.round((outstanding - share) * 100) / 100));
+        available = Math.max(0, Math.round((available - share) * 100) / 100);
+      }
+    });
+
+  return priorTreatments
+    .filter((treatment) => (remaining.get(treatment.id) || 0) > 0)
+    .map((treatment) => ({ id: treatment.id, date: treatment.date, description: normalizeString(treatment.description) || 'Treatment' }));
+};
+
 const buildTreatmentLines = (treatments: ClinicalRecord[] = []): PaymentReceiptTreatmentLine[] =>
   treatments.map((treatment) => {
     const doctorId = normalizeString(treatment.doctor_id);
@@ -207,6 +288,9 @@ export const normalizePaymentReceiptSnapshot = (value: unknown): PaymentReceiptS
       recordedByUserName: normalizeString(raw.payment?.recordedByUserName) || null
     },
     treatments: Array.isArray(raw.treatments) ? raw.treatments.map(normalizeTreatmentLine).filter(Boolean) as PaymentReceiptTreatmentLine[] : [],
+    ...(Array.isArray(raw.previousTreatments)
+      ? { previousTreatments: raw.previousTreatments.map(normalizePreviousTreatment).filter(Boolean) as PaymentReceiptPreviousTreatment[] }
+      : {}),
     medicines: Array.isArray(raw.medicines) ? raw.medicines.map(normalizeMedicineLine).filter(Boolean) as PaymentReceiptMedicineLine[] : []
   };
 };
@@ -226,6 +310,7 @@ export const buildPaymentReceiptSnapshot = (params: {
   serviceFeeAmount?: number;
   serviceFeeCategory?: 'NEW' | 'RETURNING' | null;
   treatments?: ClinicalRecord[];
+  previousTreatments?: PaymentReceiptPreviousTreatment[];
   medicines?: MedicineSale[];
   clinic: ReceiptClinicContext;
 }): PaymentReceiptSnapshot => {
@@ -279,6 +364,9 @@ export const buildPaymentReceiptSnapshot = (params: {
       recordedByUserName: normalizeString(params.recordedByUserName) || null
     },
     treatments,
+    ...(params.previousTreatments?.length
+      ? { previousTreatments: params.previousTreatments.map((treatment) => ({ ...treatment })) }
+      : {}),
     medicines
   };
 };

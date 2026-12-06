@@ -1,0 +1,79 @@
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it } from 'vitest';
+import type { ClinicalRecord, Patient } from '../types';
+import { buildPaymentReceiptSnapshot } from '../utils/paymentReceipt';
+import Receipt from './Receipt';
+
+const patient: Patient = {
+  id: 'patient-1',
+  location_id: 'branch-1',
+  name: 'Example Patient',
+  email: '',
+  phone: '',
+  balance: 630_000,
+  loyalty_points: 0
+};
+
+const renderBalanceReceipt = (receiptSize: 'A4' | 'THERMAL_80MM', treatments: ClinicalRecord[] = [], withPreviousName = false) => {
+  const snapshot = buildPaymentReceiptSnapshot({
+    patient,
+    amountPaid: 500_000,
+    paymentMethod: 'CASH',
+    paymentDate: '2026-12-06',
+    receiptNumber: 'REC-EXAMPLE',
+    balanceBefore: 1_130_000,
+    balanceAfter: 630_000,
+    paymentStatus: 'PARTIAL',
+    treatments,
+    previousTreatments: withPreviousName ? [{ id: 'old-crown', date: '2026-11-01', description: 'Crown' }] : [],
+    clinic: {
+      appName: 'My Dentist',
+      receiptHeaderTitle: 'My Dentist',
+      receiptInfo: { email: '', phone: '' },
+      currency: 'MMK'
+    }
+  });
+
+  return renderToStaticMarkup(
+    <Receipt patient={patient} treatments={[]} currency="MMK" receiptSize={receiptSize} paymentReceiptSnapshot={snapshot} onClose={() => {}} />
+  );
+};
+
+describe('balance payment receipts', () => {
+  it.each(['A4', 'THERMAL_80MM'] as const)('shows the brought-forward treatment balance on %s', (receiptSize) => {
+    const receipt = renderBalanceReceipt(receiptSize);
+
+    expect(receipt).toContain('Previous Account Balance');
+    expect(receipt).toContain('1,130,000Ks');
+    expect(receipt).toContain('Total Due:');
+    expect(receipt).toContain('500,000Ks');
+    expect(receipt).toContain('630,000Ks');
+    expect(receipt).not.toContain('No treatment services recorded');
+    expect(receipt).not.toContain('Subtotal:');
+  });
+
+  it('shows only the balance brought forward alongside a new treatment charge', () => {
+    const receipt = renderBalanceReceipt('THERMAL_80MM', [{
+      id: 'follow-up',
+      location_id: 'branch-1',
+      patient_id: 'patient-1',
+      description: 'Follow Up',
+      cost: 30_000,
+      date: '2026-12-06',
+      teeth: []
+    }]);
+
+    expect(receipt).toContain('Follow Up');
+    expect(receipt).toContain('30,000Ks');
+    expect(receipt).toContain('1,100,000Ks');
+    expect(receipt).toContain('1,130,000Ks');
+  });
+
+  it.each(['A4', 'THERMAL_80MM'] as const)('prints the saved previous treatment name on %s', (receiptSize) => {
+    const receipt = renderBalanceReceipt(receiptSize, [], true);
+    expect(receipt).toContain('Previous Treatment Balance');
+    expect(receipt).toContain('Crown');
+    expect(receipt).toContain('Nov 1, 2026');
+  });
+});

@@ -281,6 +281,12 @@ export interface PaymentReceiptTreatmentLine {
   pricingNote?: 'FOC' | 'DISCOUNT' | null;
 }
 
+export interface PaymentReceiptPreviousTreatment {
+  id: string;
+  date: string;
+  description: string;
+}
+
 export interface PaymentReceiptMedicineLine {
   id: string;
   date: string;
@@ -329,6 +335,7 @@ export interface PaymentReceiptSnapshot {
     recordedByUserName?: string | null;
   };
   treatments?: PaymentReceiptTreatmentLine[];
+  previousTreatments?: PaymentReceiptPreviousTreatment[];
   medicines?: PaymentReceiptMedicineLine[];
 }
 

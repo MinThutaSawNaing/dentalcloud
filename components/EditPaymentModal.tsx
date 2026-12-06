@@ -1,5 +1,5 @@
 import React from 'react';
-import { AlertTriangle, Loader2, X } from 'lucide-react';
+import { AlertTriangle, Loader2, Trash2, X } from 'lucide-react';
 import type { PaymentAllocation, PaymentMethod, PaymentRecord } from '../types';
 import { api } from '../services/api';
 import { auth } from '../services/auth';
@@ -10,15 +10,17 @@ interface EditPaymentModalProps {
   payment: PaymentRecord | null;
   onClose: () => void;
   onSaved: (updatedPayment: PaymentRecord) => void | Promise<void>;
+  onVoided: (result: { paymentId: string; patientId: string; newBalance: number }) => void | Promise<void>;
 }
 
-const EditPaymentModal: React.FC<EditPaymentModalProps> = ({ isOpen, payment, onClose, onSaved }) => {
+const EditPaymentModal: React.FC<EditPaymentModalProps> = ({ isOpen, payment, onClose, onSaved, onVoided }) => {
   const [amount, setAmount] = React.useState('');
   const [paymentMethod, setPaymentMethod] = React.useState<PaymentMethod>('UNKNOWN');
   const [allocations, setAllocations] = React.useState<PaymentAllocation[]>([]);
   const [reason, setReason] = React.useState('');
   const [submitting, setSubmitting] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  const [confirmingVoid, setConfirmingVoid] = React.useState(false);
 
   React.useEffect(() => {
     if (!isOpen || !payment) return;
@@ -28,6 +30,7 @@ const EditPaymentModal: React.FC<EditPaymentModalProps> = ({ isOpen, payment, on
     setReason('');
     setError(null);
     setSubmitting(false);
+    setConfirmingVoid(false);
   }, [isOpen, payment]);
 
   if (!isOpen || !payment) return null;
@@ -46,7 +49,7 @@ const EditPaymentModal: React.FC<EditPaymentModalProps> = ({ isOpen, payment, on
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!canSubmit) return;
+    if (!canSubmit || confirmingVoid) return;
 
     setSubmitting(true);
     setError(null);
@@ -69,6 +72,30 @@ const EditPaymentModal: React.FC<EditPaymentModalProps> = ({ isOpen, payment, on
       onClose();
     } catch (err: any) {
       setError(err?.message || 'Failed to save payment correction.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleVoid = async () => {
+    if (!isReasonValid || submitting) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      const session = auth.getSession();
+      if (!session?.userId || session.role !== 'admin' || !session.staffAuthToken) {
+        throw new Error('An active admin session is required to void a payment.');
+      }
+      const result = await api.finance.voidDuplicatePayment({
+        paymentId: payment.id,
+        reason: normalizedReason,
+        voidedByUserId: session.userId,
+        staffSessionToken: session.staffAuthToken
+      });
+      await onVoided(result);
+      onClose();
+    } catch (err: any) {
+      setError(err?.message || 'Failed to void payment.');
     } finally {
       setSubmitting(false);
     }
@@ -102,6 +129,13 @@ const EditPaymentModal: React.FC<EditPaymentModalProps> = ({ isOpen, payment, on
               <p>This updates the live payment and writes an immutable correction entry for audit review.</p>
             </div>
           </div>
+
+          {confirmingVoid ? (
+            <div className="rounded-2xl border border-rose-300 bg-rose-50 px-4 py-3 text-sm text-rose-900">
+              <p className="font-bold">Void this duplicate payment?</p>
+              <p className="mt-1">Use this only if no second payment was actually collected. The patient balance will increase by {payment.amount.toFixed(2)}. The original payment and correction history will be archived.</p>
+            </div>
+          ) : null}
 
           <div className="grid gap-4 sm:grid-cols-2">
             <div>
@@ -199,6 +233,18 @@ const EditPaymentModal: React.FC<EditPaymentModalProps> = ({ isOpen, payment, on
           ) : null}
 
           <div className="flex items-center justify-end gap-3 border-t border-slate-200 pt-5">
+            {confirmingVoid ? (
+              <button type="button" onClick={handleVoid} disabled={submitting || !isReasonValid}
+                className="mr-auto inline-flex items-center gap-2 rounded-2xl bg-rose-600 px-4 py-3 text-sm font-bold text-white disabled:opacity-50">
+                {submitting ? <Loader2 size={16} className="animate-spin" /> : <Trash2 size={16} />}
+                Confirm Void Payment
+              </button>
+            ) : (
+              <button type="button" onClick={() => setConfirmingVoid(true)} disabled={submitting || !isReasonValid}
+                className="mr-auto inline-flex items-center gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-bold text-rose-700 disabled:opacity-50">
+                <Trash2 size={16} /> Void duplicate
+              </button>
+            )}
             <button
               type="button"
               onClick={onClose}
@@ -207,14 +253,14 @@ const EditPaymentModal: React.FC<EditPaymentModalProps> = ({ isOpen, payment, on
             >
               Cancel
             </button>
-            <button
+            {!confirmingVoid && <button
               type="submit"
               disabled={!canSubmit}
               className="inline-flex items-center gap-2 rounded-2xl bg-emerald-600 px-5 py-3 text-sm font-bold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-300"
             >
               {submitting ? <Loader2 size={16} className="animate-spin" /> : null}
               {submitting ? 'Saving & Refreshing...' : 'Save Changes'}
-            </button>
+            </button>}
           </div>
         </form>
       </div>
