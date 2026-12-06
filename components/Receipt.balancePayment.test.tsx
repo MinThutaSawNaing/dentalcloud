@@ -76,4 +76,32 @@ describe('balance payment receipts', () => {
     expect(receipt).toContain('Crown');
     expect(receipt).toContain('Nov 1, 2026');
   });
+
+  it.each(['A4', 'THERMAL_80MM'] as const)('formats ISO timestamps safely for previous treatment references on %s', (receiptSize) => {
+    const snapshot = buildPaymentReceiptSnapshot({
+      patient,
+      amountPaid: 500_000,
+      paymentMethod: 'CASH',
+      paymentDate: '2026-12-06',
+      receiptNumber: 'REC-ISO-DATE',
+      balanceBefore: 1_130_000,
+      balanceAfter: 630_000,
+      paymentStatus: 'PARTIAL',
+      treatments: [],
+      previousTreatments: [{ id: 'old-crown', date: '2026-11-01T10:30:00Z', description: 'Crown' }],
+      clinic: {
+        appName: 'My Dentist',
+        receiptHeaderTitle: 'My Dentist',
+        receiptInfo: { email: '', phone: '' },
+        currency: 'MMK'
+      }
+    });
+    const receipt = renderToStaticMarkup(
+      <Receipt patient={patient} treatments={[]} currency="MMK" receiptSize={receiptSize} paymentReceiptSnapshot={snapshot} onClose={() => {}} />
+    );
+
+    expect(receipt).toContain('Crown');
+    expect(receipt).toContain('Nov 1, 2026');
+    expect(receipt).not.toContain('T00:00:00');
+  });
 });

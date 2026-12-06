@@ -1,6 +1,9 @@
 -- Keep an immutable, database-only history of doctor commission changes.
 BEGIN;
 
+SET LOCAL lock_timeout = '5s';
+SET LOCAL statement_timeout = '120s';
+
 CREATE TABLE IF NOT EXISTS public.doctor_commission_change_history (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   -- Keep snapshot IDs even if the source doctor/user is later removed.
@@ -39,13 +42,15 @@ REVOKE ALL ON TABLE public.doctor_commission_change_history FROM PUBLIC, anon, a
 CREATE OR REPLACE FUNCTION public.audit_doctor_commission_change()
 RETURNS TRIGGER
 LANGUAGE plpgsql
-SECURITY INVOKER
-SET search_path = public, pg_temp
+SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
 AS $$
 DECLARE
   v_actor_id UUID;
   v_actor_name TEXT;
   v_reason TEXT;
+  v_request_context JSONB;
+  v_context_actor_id UUID;
 BEGIN
   IF ROW(
     OLD.commission_type,
@@ -66,6 +71,36 @@ BEGIN
   END;
   v_actor_name := NULLIF(current_setting('app.doctor_commission_actor_name', true), '');
   v_reason := NULLIF(current_setting('app.doctor_commission_reason', true), '');
+
+  -- Direct admin profile updates via api.doctors.update carry a verified
+  -- PostgREST request context set by private_auth.prepare_request(). Capture
+  -- the actor automatically instead of breaking doctor profile saves.
+  IF v_actor_id IS NULL OR v_actor_name IS NULL THEN
+    v_request_context := COALESCE(
+      NULLIF(current_setting('private_auth.request_context', true), '')::JSONB,
+      '{}'::JSONB
+    );
+    IF v_request_context ->> 'kind' = 'staff'
+       AND v_request_context ->> 'role' = 'admin'
+       AND NULLIF(v_request_context ->> 'doctor_id', '') IS NULL THEN
+      BEGIN
+        v_context_actor_id := NULLIF(v_request_context ->> 'id', '')::UUID;
+      EXCEPTION WHEN invalid_text_representation THEN
+        v_context_actor_id := NULL;
+      END;
+
+      IF v_context_actor_id IS NOT NULL THEN
+        SELECT staff_user.id, staff_user.username
+        INTO v_actor_id, v_actor_name
+        FROM public.users AS staff_user
+        WHERE staff_user.id = v_context_actor_id
+          AND staff_user.role = 'admin'
+          AND staff_user.doctor_id IS NULL
+        LIMIT 1;
+        v_reason := COALESCE(v_reason, 'Doctor profile commission update');
+      END IF;
+    END IF;
+  END IF;
 
   IF v_actor_id IS NULL OR v_actor_name IS NULL THEN
     RAISE EXCEPTION 'Doctor commission changes must use update_doctor_commission_with_audit.'
@@ -89,10 +124,10 @@ BEGIN
     OLD.name,
     OLD.commission_type,
     NEW.commission_type,
-    OLD.commission_percentage,
-    NEW.commission_percentage,
-    OLD.commission_per_visit,
-    NEW.commission_per_visit,
+    COALESCE(OLD.commission_percentage, 0),
+    COALESCE(NEW.commission_percentage, 0),
+    COALESCE(OLD.commission_per_visit, 0),
+    COALESCE(NEW.commission_per_visit, 0),
     v_actor_id,
     v_actor_name,
     v_reason
@@ -113,7 +148,7 @@ CREATE OR REPLACE FUNCTION public.prevent_doctor_commission_history_mutation()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 SECURITY INVOKER
-SET search_path = public, pg_temp
+SET search_path = pg_catalog, public, pg_temp
 AS $$
 BEGIN
   RAISE EXCEPTION 'Doctor commission history is immutable.' USING ERRCODE = '55000';
@@ -139,12 +174,26 @@ CREATE OR REPLACE FUNCTION public.update_doctor_commission_with_audit(
 RETURNS VOID
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public, pg_temp
+SET search_path = pg_catalog, public, pg_temp
 AS $$
 DECLARE
   v_actor public.users%ROWTYPE;
   v_doctor public.doctors%ROWTYPE;
+  v_request_context JSONB;
 BEGIN
+  v_request_context := COALESCE(
+    NULLIF(current_setting('private_auth.request_context', true), '')::JSONB,
+    '{}'::JSONB
+  );
+  IF v_request_context ->> 'kind' = 'staff' AND (
+    v_request_context ->> 'role' IS DISTINCT FROM 'admin'
+    OR NULLIF(v_request_context ->> 'doctor_id', '') IS NOT NULL
+    OR NULLIF(v_request_context ->> 'id', '') IS DISTINCT FROM p_user_id::TEXT
+  ) THEN
+    RAISE EXCEPTION 'A valid admin session is required to update doctor commissions.'
+      USING ERRCODE = '42501';
+  END IF;
+
   SELECT doctor.*
   INTO v_doctor
   FROM public.doctors AS doctor
@@ -155,6 +204,8 @@ BEGIN
     RAISE EXCEPTION 'Doctor not found.' USING ERRCODE = 'P0002';
   END IF;
 
+  -- Align with doctors_admin_write RLS: only non-doctor admins may update
+  -- doctor commission configuration across clinic branches.
   SELECT staff_user.*
   INTO v_actor
   FROM public.staff_auth_sessions AS session
@@ -163,26 +214,13 @@ BEGIN
     AND session.session_token::TEXT = btrim(COALESCE(p_session_token, ''))
     AND session.revoked_at IS NULL
     AND session.expires_at > NOW()
+    AND staff_user.role = 'admin'
     AND staff_user.doctor_id IS NULL
-    AND (
-      staff_user.role = 'admin'
-      OR (
-        staff_user.role = 'normal'
-        AND (
-          staff_user.allowed_tabs IS NULL
-          OR (
-            jsonb_typeof(staff_user.allowed_tabs) = 'array'
-            AND staff_user.allowed_tabs ? 'doctors'
-          )
-        )
-      )
-    )
-    AND (staff_user.location_id IS NULL OR staff_user.location_id = v_doctor.location_id)
   ORDER BY session.created_at DESC
   LIMIT 1;
 
   IF v_actor.id IS NULL THEN
-    RAISE EXCEPTION 'A valid staff session with Doctors permission is required.'
+    RAISE EXCEPTION 'A valid admin session is required to update doctor commissions.'
       USING ERRCODE = '42501';
   END IF;
 
@@ -212,8 +250,8 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.audit_doctor_commission_change() FROM PUBLIC;
-REVOKE ALL ON FUNCTION public.prevent_doctor_commission_history_mutation() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.audit_doctor_commission_change() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.prevent_doctor_commission_history_mutation() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.update_doctor_commission_with_audit(UUID, TEXT, NUMERIC, NUMERIC, UUID, TEXT, TEXT) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.update_doctor_commission_with_audit(UUID, TEXT, NUMERIC, NUMERIC, UUID, TEXT, TEXT) TO anon, authenticated;
 

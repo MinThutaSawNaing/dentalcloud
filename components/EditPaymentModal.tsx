@@ -44,6 +44,9 @@ const EditPaymentModal: React.FC<EditPaymentModalProps> = ({ isOpen, payment, on
   const isMethodValid = !allocationError;
   const isReasonValid = normalizedReason.length >= 10;
   const originalAllocations = normalizePaymentAllocations(payment.allocations, payment.paymentMethod, payment.amount);
+  const serviceFeeAmount = Math.max(0, Number(payment.receiptSnapshot?.payment?.serviceFeeAmount || 0));
+  const clearedAmount = Number(payment.clearedAmount ?? payment.amount);
+  const voidBalanceDelta = Math.round((clearedAmount - serviceFeeAmount) * 100) / 100;
   const hasChanges = parsedAmount !== Number(payment.amount) || JSON.stringify(effectiveAllocations) !== JSON.stringify(originalAllocations);
   const canSubmit = !submitting && isAmountValid && isMethodValid && isReasonValid && hasChanges;
 
@@ -133,7 +136,15 @@ const EditPaymentModal: React.FC<EditPaymentModalProps> = ({ isOpen, payment, on
           {confirmingVoid ? (
             <div className="rounded-2xl border border-rose-300 bg-rose-50 px-4 py-3 text-sm text-rose-900">
               <p className="font-bold">Void this duplicate payment?</p>
-              <p className="mt-1">Use this only if no second payment was actually collected. The patient balance will increase by {payment.amount.toFixed(2)}. The original payment and correction history will be archived.</p>
+              <p className="mt-1">
+                Use this only if no second payment was actually collected.{' '}
+                {voidBalanceDelta > 0
+                  ? `The patient balance will increase by ${voidBalanceDelta.toFixed(2)}${serviceFeeAmount > 0 ? ` (excluding ${serviceFeeAmount.toFixed(2)} service fee)` : ''}.`
+                  : voidBalanceDelta < 0
+                    ? `The patient balance will decrease by ${Math.abs(voidBalanceDelta).toFixed(2)} after reversing the ${serviceFeeAmount.toFixed(2)} service fee.`
+                    : 'The patient balance will remain unchanged because this payment only covered the service fee.'}{' '}
+                The original payment and correction history will be archived.
+              </p>
             </div>
           ) : null}
 
@@ -234,11 +245,17 @@ const EditPaymentModal: React.FC<EditPaymentModalProps> = ({ isOpen, payment, on
 
           <div className="flex items-center justify-end gap-3 border-t border-slate-200 pt-5">
             {confirmingVoid ? (
-              <button type="button" onClick={handleVoid} disabled={submitting || !isReasonValid}
-                className="mr-auto inline-flex items-center gap-2 rounded-2xl bg-rose-600 px-4 py-3 text-sm font-bold text-white disabled:opacity-50">
-                {submitting ? <Loader2 size={16} className="animate-spin" /> : <Trash2 size={16} />}
-                Confirm Void Payment
-              </button>
+              <div className="mr-auto flex items-center gap-2">
+                <button type="button" onClick={handleVoid} disabled={submitting || !isReasonValid}
+                  className="inline-flex items-center gap-2 rounded-2xl bg-rose-600 px-4 py-3 text-sm font-bold text-white disabled:opacity-50">
+                  {submitting ? <Loader2 size={16} className="animate-spin" /> : <Trash2 size={16} />}
+                  Confirm Void Payment
+                </button>
+                <button type="button" onClick={() => setConfirmingVoid(false)} disabled={submitting}
+                  className="rounded-2xl border border-slate-300 px-4 py-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50">
+                  Keep editing
+                </button>
+              </div>
             ) : (
               <button type="button" onClick={() => setConfirmingVoid(true)} disabled={submitting || !isReasonValid}
                 className="mr-auto inline-flex items-center gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-bold text-rose-700 disabled:opacity-50">

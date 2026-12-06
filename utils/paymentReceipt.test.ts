@@ -302,6 +302,21 @@ describe('paymentReceipt', () => {
     })).toEqual([{ id: 'old-crown', date: '2026-11-01', description: 'Crown' }]);
   });
 
+  it('still clears a paid treatment when the same receipt also linked a zero-cost FOC treatment', () => {
+    const treatments = [
+      { id: 'paid-crown', location_id: 'branch-1', patient_id: 'patient-1', teeth: [], description: 'Crown', cost: 500_000, date: '2026-10-01' },
+      { id: 'foc-checkup', location_id: 'branch-1', patient_id: 'patient-1', teeth: [], description: 'FOC Checkup', cost: 0, date: '2026-10-01' },
+      { id: 'unpaid-filling', location_id: 'branch-1', patient_id: 'patient-1', teeth: [], description: 'Filling', cost: 120_000, date: '2026-11-01' }
+    ] as ClinicalRecord[];
+    const payments = [
+      { id: 'pay-crown-and-foc', patientId: 'patient-1', amount: 500_000, date: '2026-10-01', type: 'FULL', remainingBalance: 0, treatmentIds: ['paid-crown', 'foc-checkup'] }
+    ] as PaymentRecord[];
+
+    expect(getOutstandingPreviousTreatments({
+      patientId: 'patient-1', receiptDate: '2026-12-06', treatments, payments, currentTreatmentIds: []
+    })).toEqual([{ id: 'unpaid-filling', date: '2026-11-01', description: 'Filling' }]);
+  });
+
   it('normalizes persisted receipt snapshot JSON', () => {
     expect(
       normalizePaymentReceiptSnapshot({

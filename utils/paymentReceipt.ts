@@ -141,14 +141,20 @@ export const getOutstandingPreviousTreatments = (params: {
   currentTreatmentIds: string[];
 }): PaymentReceiptPreviousTreatment[] => {
   const currentIds = new Set(params.currentTreatmentIds);
-  const priorTreatments = params.treatments
+  const allPriorTreatments = params.treatments
     .filter((treatment) => treatment.patient_id === params.patientId
       && !currentIds.has(treatment.id)
-      && treatment.date <= params.receiptDate
-      && Number(treatment.cost) > 0)
+      && treatment.date <= params.receiptDate);
+  const priorTreatments = allPriorTreatments
+    .filter((treatment) => Number(treatment.cost) > 0)
     .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
   const remaining = new Map(priorTreatments.map((treatment) => [treatment.id, Math.max(0, normalizeNumber(treatment.cost))]));
   const byId = new Map(priorTreatments.map((treatment) => [treatment.id, treatment]));
+  const zeroCostById = new Map(
+    allPriorTreatments
+      .filter((treatment) => Number(treatment.cost) <= 0)
+      .map((treatment) => [treatment.id, treatment])
+  );
 
   dedupePaymentRecords(params.payments)
     .filter((payment) => payment.patientId === params.patientId && payment.date <= params.receiptDate)
@@ -164,13 +170,17 @@ export const getOutstandingPreviousTreatments = (params: {
       if (available <= 0) return;
 
       const linkedIds = getPaymentTreatmentIds(payment);
-      const explicitIds = linkedIds.filter((id) => {
-        const treatment = byId.get(id);
+      const accountedLinkedIds = linkedIds.filter((id) => {
+        const treatment = byId.get(id) || zeroCostById.get(id);
         return treatment && treatment.date <= payment.date;
       });
       // A linked treatment may have been undone or may be absent from this
       // history. Do not reassign that receipt to an unrelated older treatment.
-      if (linkedIds.length > 0 && explicitIds.length !== linkedIds.length) return;
+      if (linkedIds.length > 0 && accountedLinkedIds.length !== linkedIds.length) return;
+      const explicitIds = linkedIds.filter((id) => {
+        const treatment = byId.get(id);
+        return treatment && treatment.date <= payment.date;
+      });
       const explicit = explicitIds.filter((id) => (remaining.get(id) || 0) > 0);
       const explicitTotal = explicit.reduce((sum, id) => sum + (remaining.get(id) || 0), 0);
       const explicitPayment = Math.min(available, explicitTotal);

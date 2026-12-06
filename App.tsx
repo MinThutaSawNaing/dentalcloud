@@ -3453,7 +3453,7 @@ const App: React.FC = () => {
     setAssistantPaymentRecords(removePayment);
     setPatients((prev) => prev.map((patient) => patient.id === patientId ? { ...patient, balance: newBalance } : patient));
     setDashboardPatients((prev) => prev.map((patient) => patient.id === patientId ? { ...patient, balance: newBalance } : patient));
-    if (selectedPatient?.id === patientId) setSelectedPatient({ ...selectedPatient, balance: newBalance });
+    setSelectedPatient((prev) => prev?.id === patientId ? { ...prev, balance: newBalance } : prev);
     invalidateMaterialCostCaches();
     setAuditRefreshKey((key) => key + 1);
     await fetchGlobalRecords(true);

@@ -336,16 +336,16 @@ const Receipt: React.FC<ReceiptProps> = ({
               );
             })}
             {previousTreatmentBalance > 0 ? (
-              <tr className="border-b border-gray-200">
-                <td colSpan={6} className="py-3 px-4 text-sm font-semibold text-gray-900">
+              <tr className="border-b border-gray-200" style={isPrint ? { borderBottom: '1px solid #e5e7eb' } : undefined}>
+                <td colSpan={6} className="py-3 px-4 text-sm font-semibold text-gray-900" style={isPrint ? { padding: '12px 16px' } : undefined}>
                   {previousBalanceLabel} (brought forward)
                   {previousTreatmentReferences.map((treatment) => (
                     <div key={treatment.id} className="mt-1 text-xs font-normal text-gray-600">
-                      {treatment.description} · {formatShortDate(`${treatment.date}T00:00:00`)}
+                      {treatment.description} · {formatShortDate(treatment.date.includes('T') ? treatment.date : `${treatment.date}T00:00:00`)}
                     </div>
                   ))}
                 </td>
-                <td className="py-3 px-4 text-sm font-semibold text-gray-900 text-right">{formatCurrency(previousTreatmentBalance, effectiveCurrency)}</td>
+                <td className="py-3 px-4 text-sm font-semibold text-gray-900 text-right" style={isPrint ? { padding: '12px 16px' } : undefined}>{formatCurrency(previousTreatmentBalance, effectiveCurrency)}</td>
               </tr>
             ) : null}
             </>
@@ -464,7 +464,7 @@ const Receipt: React.FC<ReceiptProps> = ({
         {previousTreatmentBalance > 0 ? thermalLine(`${previousBalanceLabel}:`, formatCurrency(previousTreatmentBalance, effectiveCurrency)) : null}
         {previousTreatmentReferences.map((treatment) => (
           <div key={treatment.id} style={{ fontSize: thermalSmallFontSize, paddingLeft: '5px', overflowWrap: 'anywhere' }}>
-            {treatment.description} ({formatShortDate(`${treatment.date}T00:00:00`)})
+            {treatment.description} ({formatShortDate(treatment.date.includes('T') ? treatment.date : `${treatment.date}T00:00:00`)})
           </div>
         ))}
         </>
