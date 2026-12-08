@@ -254,9 +254,9 @@ const AboutPatientReport: React.FC<AboutPatientReportProps> = ({
           <div className="mb-5 flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
             <div>
               <h3 className="font-black text-slate-950">Treatment amounts & payments</h3>
-              <p className="mt-1 text-xs text-slate-500">Treatment fees, linked collections, remaining amounts, and payment details.</p>
+              <p className="mt-1 text-xs text-slate-500">Same-day treatments of the same type and clinician are combined, with their fees, payments, and remaining amounts.</p>
             </div>
-            <span className="w-fit rounded-full bg-sky-50 px-3 py-1 text-xs font-bold text-sky-700">{report.treatmentLedger.length} treatments</span>
+            <span className="w-fit rounded-full bg-sky-50 px-3 py-1 text-xs font-bold text-sky-700">{report.treatmentLedger.length} {report.treatmentLedger.length === 1 ? 'treatment group' : 'treatment groups'}</span>
           </div>
           {!paymentsAvailable && <div className="mb-4 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-800">Paid amounts, remaining treatment amounts, and payment details are not available to your role. Treatment fees remain visible.</div>}
           {report.treatmentLedger.length ? (
@@ -268,7 +268,7 @@ const AboutPatientReport: React.FC<AboutPatientReportProps> = ({
                 <tbody className="divide-y divide-slate-100">
                   {report.treatmentLedger.map((item) => (
                     <tr key={item.id} className="align-top">
-                      <td className="py-4 pr-4"><p className="font-bold text-slate-950">{item.name}</p><p className="mt-1 text-xs text-slate-500">{item.teeth.length ? formatTeethWithPosition(item.teeth) : 'No teeth recorded'}</p></td>
+                      <td className="py-4 pr-4"><p className="font-bold text-slate-950">{item.name}</p><p className="mt-1 text-xs text-slate-500">{item.teeth.length ? formatTeethWithPosition(item.teeth) : 'No teeth recorded'}{item.recordCount > 1 ? ` · ${item.recordCount} records` : ''}</p></td>
                       <td className="px-4 py-4"><p className="whitespace-nowrap font-semibold">{formatReportDate(item.date)}</p><p className="mt-1 text-xs text-slate-500">{formatDoctorName(item.doctorName)}</p></td>
                       <td className="whitespace-nowrap px-4 py-4 text-right font-bold">{formatCurrency(item.amount, currency)}</td>
                       <td className="whitespace-nowrap px-4 py-4 text-right font-bold text-emerald-700">{item.paid === null ? <span className="text-xs text-slate-400">Restricted</span> : formatCurrency(item.paid, currency)}</td>

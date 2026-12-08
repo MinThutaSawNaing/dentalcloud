@@ -73,7 +73,7 @@ describe('buildPatientReport', () => {
   it('shows treatment amounts, linked payment details, and remaining balances', () => {
     const report = buildPatientReport({
       patient, appointments: [],
-      treatments: [treatment({ id: 'treatment-1', cost: 1000 }), treatment({ id: 'treatment-2', cost: 500 })],
+      treatments: [treatment({ id: 'treatment-1', cost: 1000 }), treatment({ id: 'treatment-2', description: 'Crown', cost: 500 })],
       medicineSales: [],
       payments: [
         payment({ id: 'payment-1', date: '2026-07-11', amount: 600, clearedAmount: 600, treatmentIds: ['treatment-1', 'treatment-2'], paymentMethod: 'CASH', receiptNumber: 'REC-1' }),
@@ -89,6 +89,40 @@ describe('buildPatientReport', () => {
       expect.objectContaining({ id: 'payment-2', date: '2026-07-12', amount: 400, paymentMethod: 'KPAY', receiptNumber: 'REC-2' }),
       expect.objectContaining({ id: 'payment-1', date: '2026-07-11', amount: 400, paymentMethod: 'CASH', receiptNumber: 'REC-1' })
     ]);
+  });
+
+  it('combines same-day veneer teeth into one financial row and one payment detail', () => {
+    const report = buildPatientReport({
+      patient, appointments: [], medicineSales: [], doctors: [], currency: 'MMK',
+      treatments: [
+        treatment({ id: 'veneer-32', description: 'Veneer', teeth: [32], cost: 1_000_000 }),
+        treatment({ id: 'veneer-33', description: 'Veneer', teeth: [33], cost: 1_000_000 }),
+        treatment({ id: 'veneer-41', description: 'Veneer', teeth: [41], cost: 1_000_000 })
+      ],
+      payments: [payment({ id: 'veneer-payment', amount: 562_500, clearedAmount: 562_500,
+        treatmentIds: ['veneer-32', 'veneer-33', 'veneer-41'], receiptNumber: 'REC-VENEER' })]
+    });
+
+    expect(report.treatmentLedger).toHaveLength(1);
+    expect(report.treatmentLedger[0]).toMatchObject({
+      name: 'Veneer', teeth: [32, 33, 41], recordCount: 3,
+      amount: 3_000_000, paid: 562_500, balance: 2_437_500
+    });
+    expect(report.treatmentLedger[0].payments).toEqual([
+      expect.objectContaining({ id: 'veneer-payment', amount: 562_500, receiptNumber: 'REC-VENEER' })
+    ]);
+  });
+
+  it('keeps separate visits and clinicians in separate rows', () => {
+    const report = buildPatientReport({
+      patient, appointments: [], medicineSales: [], payments: [], doctors: [], currency: 'MMK',
+      treatments: [
+        treatment({ id: 'first', description: 'Veneer', cost: 100, date: '2026-07-10' }),
+        treatment({ id: 'later', description: 'Veneer', cost: 100, date: '2026-07-11' }),
+        treatment({ id: 'other-doctor', description: 'Veneer', cost: 100, date: '2026-07-10', doctor_id: 'doctor-2' })
+      ]
+    });
+    expect(report.treatmentLedger).toHaveLength(3);
   });
 
   it('uses receipt treatment links, falls back to same-date legacy links, and caps overpayment at the fee', () => {
@@ -137,7 +171,7 @@ describe('buildPatientReport', () => {
     const sharedPayment = payment({ id: 'shared', amount: 150, clearedAmount: 150, treatmentIds: ['treatment-1', 'treatment-2'] });
     const report = buildPatientReport({
       patient, appointments: [],
-      treatments: [treatment({ id: 'treatment-1', cost: 100 }), treatment({ id: 'treatment-2', cost: 100 })], medicineSales: [],
+      treatments: [treatment({ id: 'treatment-1', cost: 100 }), treatment({ id: 'treatment-2', description: 'Crown', cost: 100 })], medicineSales: [],
       payments: [
         sharedPayment,
         { ...sharedPayment },
@@ -158,8 +192,8 @@ describe('buildPatientReport', () => {
       patient, appointments: [],
       treatments: [
         treatment({ id: 'treatment-1', cost: 1 }),
-        treatment({ id: 'treatment-2', cost: 1 }),
-        treatment({ id: 'treatment-3', cost: 1 })
+        treatment({ id: 'treatment-2', description: 'Crown', cost: 1 }),
+        treatment({ id: 'treatment-3', description: 'Veneer', cost: 1 })
       ], medicineSales: [],
       payments: [payment({ amount: 1, clearedAmount: 1, treatmentIds: ['treatment-1', 'treatment-2', 'treatment-3'] })],
       doctors: [], currency: 'USD'

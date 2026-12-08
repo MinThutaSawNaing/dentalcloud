@@ -54,7 +54,7 @@ export const buildPatientReportPdfData = (
   ],
   treatmentRows: report.treatmentLedger.map((item) => [
     displayDate(item.date),
-    item.name,
+    item.recordCount > 1 ? `${item.name} (${item.recordCount} records)` : item.name,
     item.teeth.length ? formatTeethWithPosition(item.teeth) : 'Not recorded',
     formatDoctorName(item.doctorName),
     formatCurrency(item.amount, currency),

@@ -13,7 +13,7 @@ const report = (restricted = false): PatientReportSummary => ({
   totalPaid: restricted ? null : 80, treatmentValue: 100, medicineValue: 0, serviceFeeValue: 0, careValue: 100, currentDebt: 20,
   treatments: [], medicines: [], doctors: [], appointmentStatus: [], appointments: [], timeline: [],
   treatmentLedger: [{
-    id: 'treatment-1', date: '2026-07-10', name: 'Filling', teeth: [11], doctorName: 'Aung', amount: 100,
+    id: 'treatment-1', date: '2026-07-10', name: 'Filling', teeth: [11], recordCount: 1, doctorName: 'Aung', amount: 100,
     paid: restricted ? null : 80, balance: restricted ? null : 20,
     payments: restricted ? [] : [{ id: 'payment-1', date: '2026-07-11', amount: 80, paymentMethod: 'CASH', receiptNumber: 'REC-1', balanceAfter: 20 }]
   }],
@@ -29,6 +29,16 @@ describe('buildPatientReportPdfData', () => {
     expect(data.treatmentRows[0]).toEqual(expect.arrayContaining(['Filling', '100.00$', '80.00$', '20.00$']));
     expect(data.treatmentRows[0][7]).toContain('REC-1');
     expect(data.paymentRows?.[0]).toEqual(expect.arrayContaining(['2026-07-11', 'Cash', 'REC-1', '80.00$', '20.00$']));
+  });
+
+  it('prints a combined treatment group as one row', () => {
+    const grouped = report();
+    grouped.treatmentLedger[0].recordCount = 3;
+    grouped.treatmentLedger[0].teeth = [11, 12, 13];
+    const data = buildPatientReportPdfData(patient, grouped, 'USD', '2026-07-21');
+    expect(data.treatmentRows).toHaveLength(1);
+    expect(data.treatmentRows[0][1]).toBe('Filling (3 records)');
+    expect(data.treatmentRows[0][7]).toContain('REC-1');
   });
 
   it('does not expose payment values when access is restricted', () => {

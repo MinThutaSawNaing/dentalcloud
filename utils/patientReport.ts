@@ -32,6 +32,7 @@ export interface PatientReportTreatmentLedgerItem {
   date: string;
   name: string;
   teeth: number[];
+  recordCount: number;
   doctorName?: string;
   amount: number;
   paid: number | null;
@@ -243,7 +244,7 @@ export const buildPatientReport = ({
     });
   });
 
-  const treatmentLedger = [...patientTreatments]
+  const individualTreatmentLedger = [...patientTreatments]
     .sort(newestFirst)
     .map((treatment): PatientReportTreatmentLedgerItem => {
       const amount = positiveNumber(treatment.cost);
@@ -254,6 +255,7 @@ export const buildPatientReport = ({
         date: treatment.date,
         name: clean(treatment.description) || 'Treatment',
         teeth: treatment.teeth || [],
+        recordCount: 1,
         doctorName: clean(treatment.doctor_name) || clean(doctorById.get(treatment.doctor_id || '')?.name) || undefined,
         amount,
         paid: paymentsAvailable ? paid : null,
@@ -261,6 +263,32 @@ export const buildPatientReport = ({
         payments: paymentsAvailable ? details : []
       };
     });
+
+  const groupedTreatments = new Map<string, PatientReportTreatmentLedgerItem>();
+  individualTreatmentLedger.forEach((item) => {
+    const treatment = treatmentById.get(item.id)!;
+    const doctorKey = clean(treatment.doctor_id) || clean(item.doctorName).toLocaleLowerCase();
+    const treatmentKey = clean(treatment.treatment_type_id) || item.name.toLocaleLowerCase();
+    const key = JSON.stringify([item.date, doctorKey, treatmentKey, item.name.toLocaleLowerCase()]);
+    const group = groupedTreatments.get(key);
+    if (!group) {
+      groupedTreatments.set(key, { ...item, teeth: [...item.teeth], payments: item.payments.map((payment) => ({ ...payment })) });
+      return;
+    }
+
+    group.recordCount += 1;
+    group.teeth = Array.from(new Set([...group.teeth, ...item.teeth])).sort((a, b) => a - b);
+    group.amount = sumMoney([group.amount, item.amount], currency);
+    group.paid = group.paid === null || item.paid === null ? null : sumMoney([group.paid, item.paid], currency);
+    group.balance = group.paid === null ? null : Math.max(0, sumMoney([group.amount, -group.paid], currency));
+    item.payments.forEach((payment) => {
+      const existing = group.payments.find((entry) => entry.id === payment.id);
+      if (existing) existing.amount = sumMoney([existing.amount, payment.amount], currency);
+      else group.payments.push({ ...payment });
+    });
+    group.payments.sort(newestFirst);
+  });
+  const treatmentLedger = Array.from(groupedTreatments.values());
 
   const timeline: PatientReportTimelineItem[] = [
     ...patientAppointments.map((appointment) => ({
