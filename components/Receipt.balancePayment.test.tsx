@@ -41,6 +41,23 @@ const renderBalanceReceipt = (receiptSize: 'A4' | 'THERMAL_80MM', treatments: Cl
 };
 
 describe('balance payment receipts', () => {
+  it.each(['A4', 'THERMAL_80MM'] as const)('prints a fully discounted zero-cash payment slip on %s', (receiptSize) => {
+    const snapshot = buildPaymentReceiptSnapshot({
+      patient, amountPaid: 0, paymentMethod: 'UNKNOWN', allocations: [],
+      paymentDate: '2026-12-12', receiptNumber: 'REC-FULL-DISCOUNT',
+      balanceBefore: 0, balanceAfter: 0, paymentStatus: 'FULL',
+      treatments: [{ id: 'free-crown', patient_id: patient.id, location_id: 'branch-1',
+        description: 'Discounted Crown', cost: 0, standardCost: 100, discountAmount: 100,
+        pricingNote: 'FOC', date: '2026-12-12', teeth: [11] }],
+      clinic: { appName: 'My Dentist', currency: 'MMK' }
+    });
+    const receipt = renderToStaticMarkup(<Receipt patient={patient} treatments={[]} paymentAmount={999} paymentMethod="CASH" currency="MMK" receiptSize={receiptSize} paymentReceiptSnapshot={snapshot} onClose={() => {}} />);
+    expect(receipt).toContain('REC-FULL-DISCOUNT');
+    expect(receipt).toContain('Discounted Crown');
+    expect(receipt).toContain('100Ks');
+    expect(receipt).toContain('0Ks');
+    expect(receipt).not.toContain('999Ks');
+  });
   it.each(['A4', 'THERMAL_80MM'] as const)('shows the brought-forward treatment balance on %s', (receiptSize) => {
     const receipt = renderBalanceReceipt(receiptSize);
 

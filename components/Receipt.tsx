@@ -183,7 +183,7 @@ const Receipt: React.FC<ReceiptProps> = ({
   const previousBalanceLabel = previousTreatmentReferences.length > 0
     ? 'Previous Treatment Balance'
     : 'Previous Account Balance';
-  const totalPaid = paymentSnapshot?.payment.amountPaid || paymentAmount || 0;
+  const totalPaid = paymentSnapshot?.payment.amountPaid ?? paymentAmount ?? 0;
   const receiptPaymentAllocations = normalizePaymentAllocations(
     paymentSnapshot?.payment.allocations || paymentAllocations,
     paymentSnapshot?.payment.method || paymentMethod,
@@ -201,9 +201,9 @@ const Receipt: React.FC<ReceiptProps> = ({
     </React.Fragment>
   ));
   
-  // If this is a payment receipt (paymentAmount > 0), show patient's remaining balance
-  // Otherwise, calculate balance based on selected treatments
-  const remainingBalance = totalPaid > 0 
+  // A payment snapshot is authoritative even for a zero-cash discount receipt.
+  // Only invoices without a payment snapshot derive balance from selected lines.
+  const remainingBalance = paymentSnapshot || totalPaid > 0
     ? (paymentSnapshot?.payment.balanceAfter ?? patient.balance)
     : Math.max(0, grandTotal - totalPaid); // For invoice, calculate from selected services and medicines
 

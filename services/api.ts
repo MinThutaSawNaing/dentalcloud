@@ -5131,6 +5131,9 @@ export const api = {
       }));
     },
     processPayment: async (input: {
+      discountType?: 'AMOUNT' | 'PERCENT';
+      discountValue?: number;
+      discountAmount?: number;
       patientId: string;
       locationId: string;
       amount: number;
@@ -5146,14 +5149,21 @@ export const api = {
       staffAuthToken?: string | null;
     }) => {
       const normalizedAmount = Number(input.amount || 0);
-      if (!Number.isFinite(normalizedAmount) || normalizedAmount <= 0) {
+      const discountAmount = Number(input.discountAmount ?? 0);
+      const discountValue = Number(input.discountValue ?? 0);
+      const hasCollectionDiscount = discountAmount > 0;
+      if (!Number.isFinite(discountAmount) || discountAmount < 0 || !Number.isFinite(discountValue) || discountValue < 0
+        || (discountValue > 0 && !hasCollectionDiscount)) {
+        throw new Error('Enter a valid collection discount.');
+      }
+      if (!Number.isFinite(normalizedAmount) || normalizedAmount < 0 || (normalizedAmount === 0 && !hasCollectionDiscount)) {
         throw new Error('Payment amount must be greater than 0.');
       }
-      if (normalizePaymentMethod(input.paymentMethod) === 'UNKNOWN') {
+      if (normalizedAmount > 0 && normalizePaymentMethod(input.paymentMethod) === 'UNKNOWN') {
         throw new Error('Select a valid payment method.');
       }
       const allocations = normalizePaymentAllocations(input.allocations, input.paymentMethod, normalizedAmount);
-      const allocationError = validatePaymentAllocations(allocations, normalizedAmount);
+      const allocationError = normalizedAmount === 0 && hasCollectionDiscount ? null : validatePaymentAllocations(allocations, normalizedAmount);
       if (allocationError) throw new Error(allocationError);
       const normalizedMlsItems = input.mlsCosts?.map((item) => ({
         material_name: trimRequired(item.materialName, 'MLS cost name', { maxLength: 255 }),
@@ -5173,6 +5183,37 @@ export const api = {
         throw new Error('A current staff session is required to record payment MLS costs.');
       }
       const requestToken = usePaymentMlsFlow ? generateRequestUuid() : null;
+
+      if (hasCollectionDiscount) {
+        if (usePaymentMlsFlow) throw new Error('Save MLS costs after confirming a discounted payment.');
+        if (!input.submissionKey?.trim()) throw new Error('A submission key is required for discounted payments.');
+        const { data, error } = await supabase.rpc('process_patient_discounted_payment_v2', {
+          p_location_id: input.locationId,
+          p_patient_id: input.patientId,
+          p_amount: normalizedAmount,
+          p_allocations: normalizedAmount === 0 ? [] : allocations.map(({ method, amount, reference }) => ({ method, amount, reference: reference || null })),
+          p_treatment_ids: input.treatmentIds || [],
+          p_payment_date: input.paymentDate || new Date().toISOString().slice(0, 10),
+          p_receipt_snapshot: input.receiptSnapshot || null,
+          p_submission_key: input.submissionKey.trim(),
+          p_created_by_user_id: input.createdByUserId || null,
+          p_created_by_user_name: input.createdByUserName || null,
+          p_discount_type: input.discountType || 'AMOUNT',
+          p_discount_value: discountValue,
+          p_expected_discount_amount: discountAmount
+        });
+        if (error) {
+          if (isMissingFunctionError(error, 'process_patient_discounted_payment_v2')) {
+            throw new Error('Collection discounts are not installed. Apply the collection treatment discount migration before retrying.');
+          }
+          throw new Error(error.message);
+        }
+        const row = Array.isArray(data) ? data[0] : data;
+        if (!row) throw new Error('Discounted payment was not recorded.');
+        const payment = mapPaymentRow({ ...row, payment_allocations: normalizedAmount === 0 ? [] : allocations });
+        await recalculatePaymentDoctorCommissions(payment.patientId);
+        return { status: 'success', new_balance: payment.remainingBalance, amount_collected: payment.amount, cleared_amount: payment.clearedAmount ?? payment.amount, payment };
+      }
 
       if (allocations.length > 1) {
         const splitPayload = {

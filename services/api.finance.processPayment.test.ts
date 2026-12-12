@@ -45,6 +45,48 @@ describe('finance.processPayment', () => {
     supabaseMock.rpc.mockClear();
   });
 
+  it('submits a collection discount atomically without counting it as cash', async () => {
+    supabaseMock.rpcResults.push({ data: { ...paymentRow, amount: 80, cleared_amount: 80 }, error: null });
+    const result = await api.finance.processPayment({
+      patientId: 'patient-1', locationId: 'location-1', amount: 80,
+      paymentMethod: 'CASH', submissionKey: 'discount-1', treatmentIds: ['treatment-1'],
+      discountType: 'PERCENT', discountValue: 20, discountAmount: 20
+    });
+    expect(supabaseMock.rpcCalls[0]).toMatchObject({
+      functionName: 'process_patient_discounted_payment_v2',
+      payload: { p_amount: 80, p_discount_type: 'PERCENT', p_discount_value: 20,
+        p_expected_discount_amount: 20, p_allocations: [{ method: 'CASH', amount: 80 }] }
+    });
+    expect(result.payment.amount).toBe(80);
+  });
+
+  it('allows a fully discounted zero-cash receipt without a fake payment allocation', async () => {
+    supabaseMock.rpcResults.push({ data: { ...paymentRow, amount: 0, cleared_amount: 0, remaining_balance: 0 }, error: null });
+    const result = await api.finance.processPayment({
+      patientId: 'patient-1', locationId: 'location-1', amount: 0, paymentMethod: 'UNKNOWN',
+      submissionKey: 'discount-full', discountType: 'PERCENT', discountValue: 100, discountAmount: 100
+    });
+    expect(supabaseMock.rpcCalls[0].payload.p_allocations).toEqual([]);
+    expect(result.payment.amount).toBe(0);
+  });
+
+  it('does not fall back to an undiscounted payment if the discount migration is missing', async () => {
+    supabaseMock.rpcResults.push({ data: null, error: { code: 'PGRST202', message: 'Could not find the function process_patient_discounted_payment_v2' } });
+    await expect(api.finance.processPayment({
+      patientId: 'patient-1', locationId: 'location-1', amount: 80, paymentMethod: 'CASH',
+      submissionKey: 'discount-missing', discountType: 'AMOUNT', discountValue: 20, discountAmount: 20
+    })).rejects.toThrow(/collection discounts are not installed/i);
+    expect(supabaseMock.rpcCalls).toHaveLength(1);
+  });
+
+  it('rejects an inconsistent discount instead of silently collecting without it', async () => {
+    await expect(api.finance.processPayment({
+      patientId: 'patient-1', locationId: 'location-1', amount: 100, paymentMethod: 'CASH',
+      submissionKey: 'missing-discount-preview', discountType: 'PERCENT', discountValue: 20
+    })).rejects.toThrow(/valid collection discount/i);
+    expect(supabaseMock.rpcCalls).toHaveLength(0);
+  });
+
   it('passes a submission key to the payment RPC for idempotency', async () => {
     supabaseMock.rpcResults.push({ data: [paymentRow], error: null });
 

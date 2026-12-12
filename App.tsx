@@ -96,6 +96,7 @@ import { buildTreatmentDoctorLookup } from './utils/receiptDoctors';
 import { hasRecordedServiceFeeForVisit } from './utils/serviceFee';
 import { getPaymentDedupeKey } from './utils/paymentTreatmentAllocation';
 import { validateAuthoritativePaymentTreatments } from './utils/paymentTreatmentValidation';
+import { calculateCollectionDiscount, type CollectionDiscountType } from './utils/collectionDiscount';
 import { toLocalDateInputValue } from './utils/patientCreationDate';
 import type { AuditFilter } from './utils/auditLogExport';
 import { getAuditDirectoryPage, getAllFilteredAuditRows, type AuditQuery, type AuditDirectoryPage } from './services/auditDirectory';
@@ -137,6 +138,8 @@ const PATIENTS_INITIAL_LOAD_SIZE = 100;
 const SUPABASE_PAGE_SIZE_BATCH = 1000;
 
 type PaymentDraft = {
+  discountType?: CollectionDiscountType;
+  discountValue?: number;
   treatments: ClinicalRecord[];
   amountTendered: number;
   previousBalance: number;
@@ -1040,12 +1043,16 @@ const App: React.FC = () => {
   const paymentOriginalAmount = Math.max(0, Number(selectedPatient?.balance || 0)) + paymentServiceFeeAmount;
   const paymentPreviousBalance = Math.max(0, Number(paymentDraft.previousBalance || 0));
   const paymentCurrentTreatmentTotal = Math.max(0, Number(paymentDraft.currentTreatmentTotal || 0));
-  const paymentAmountTendered = Math.min(paymentOriginalAmount, Math.max(0, Number(paymentDraft.amountTendered || 0)));
+  const paymentDiscount = calculateCollectionDiscount(paymentOriginalAmount, paymentCurrentTreatmentTotal, paymentServiceFeeAmount, paymentDraft.discountType || 'AMOUNT', paymentDraft.discountValue ?? 0);
+  const paymentDiscountAmount = paymentDiscount.discountAmount;
+  const paymentNetDue = paymentDiscount.netDue;
+  const paymentAmountTendered = Math.min(paymentNetDue, Math.max(0, Number(paymentDraft.amountTendered || 0)));
+  const isDiscountOnlySettlement = paymentDiscountAmount > 0 && paymentAmountTendered === 0 && paymentNetDue === 0;
   const paymentClearedAmount = Math.min(paymentOriginalAmount, paymentAmountTendered);
   const effectivePaymentAllocations = paymentDraft.splitPayment
     ? paymentDraft.allocations
     : normalizePaymentAllocations(null, paymentDraft.paymentMethod, paymentAmountTendered);
-  const paymentAllocationError = validatePaymentAllocations(effectivePaymentAllocations, paymentAmountTendered);
+  const paymentAllocationError = isDiscountOnlySettlement ? null : validatePaymentAllocations(effectivePaymentAllocations, paymentAmountTendered);
   const paymentAllocatedTotal = getPaymentAllocationTotal(paymentDraft.allocations);
   const paymentServiceFeeLabel = paymentDraft.serviceFeeCategory === 'NEW'
     ? 'New patient service fee'
@@ -4930,7 +4937,11 @@ const App: React.FC = () => {
       alert('This patient does not have an outstanding balance to collect.');
       return;
     }
-    if (paymentAmountTendered <= 0) {
+    if (paymentDiscount.error) {
+      alert(paymentDiscount.error);
+      return;
+    }
+    if (paymentAmountTendered <= 0 && !isDiscountOnlySettlement) {
       alert('Amount tendered must be greater than 0.');
       return;
     }
@@ -4997,9 +5008,9 @@ const App: React.FC = () => {
         allocations: effectivePaymentAllocations,
         paymentDate,
         receiptNumber: 'PENDING',
-        balanceBefore: paymentOriginalAmount,
-        balanceAfter: Math.max(0, paymentOriginalAmount - paymentAmountTendered),
-        paymentStatus: paymentAmountTendered >= paymentOriginalAmount ? 'FULL' : 'PARTIAL',
+        balanceBefore: paymentNetDue,
+        balanceAfter: Math.max(0, paymentNetDue - paymentAmountTendered),
+        paymentStatus: paymentAmountTendered >= paymentNetDue ? 'FULL' : 'PARTIAL',
         recordedByUserName: currentUser || session?.username || null,
         serviceFeeAmount: paymentServiceFeeAmount,
         serviceFeeCategory: paymentDraft.serviceFeeCategory,
@@ -5009,6 +5020,9 @@ const App: React.FC = () => {
         clinic: buildReceiptClinicContext(paymentReceiptIdentity)
       });
       const res = await api.finance.processPayment({
+        discountType: paymentDraft.discountType || 'AMOUNT',
+        discountValue: paymentDraft.discountValue ?? 0,
+        discountAmount: paymentDiscountAmount,
         patientId: selectedPatient.id,
         locationId: collectionLocationId,
         amount: paymentAmountTendered,
@@ -5027,7 +5041,9 @@ const App: React.FC = () => {
         ...res.payment,
         patient_name: res.payment.patient_name || selectedPatient.name
       };
-      const paymentSnapshot = buildPaymentReceiptSnapshot({
+      // Discounted lines must come from the atomic server result, not the stale
+      // pre-discount clinical rows. This also keeps reprints identical on retry.
+      const paymentSnapshot = (paymentDiscountAmount > 0 ? paymentRecord.receiptSnapshot : null) || buildPaymentReceiptSnapshot({
         patient: selectedPatient,
         amountPaid: paymentRecord.amount,
         paymentMethod: paymentRecord.paymentMethod || getPaymentHeaderMethod(effectivePaymentAllocations),
@@ -7711,13 +7727,28 @@ const App: React.FC = () => {
                 <div className="rounded-2xl bg-white p-4 ring-1 ring-slate-200">
                   <p className="font-semibold text-slate-500">New balance</p>
                   <p className="mt-1 text-base font-black leading-tight text-slate-900 sm:text-lg">
-                    {formatCurrency(Math.max(0, paymentOriginalAmount - paymentClearedAmount), currency)}
+                    {formatCurrency(Math.max(0, paymentNetDue - paymentClearedAmount), currency)}
                   </p>
                 </div>
               </div>
             </div>
 
             <div className="space-y-5">
+              <fieldset disabled={isSubmitting} className="space-y-3 rounded-2xl border border-amber-200 bg-amber-50 p-4">
+                <legend className="px-1 text-sm font-black text-amber-950">Dynamic Discount</legend>
+                <p className="text-xs text-amber-800">Applies to current treatments only, when payment is confirmed. Previous balances, medicines and service fees are unchanged.</p>
+                <label className="block text-sm font-bold text-slate-700">
+                  Discount type
+                  <select value={paymentDraft.discountType || 'AMOUNT'} onChange={(event) => setPaymentDraft((prev) => ({ ...prev, discountType: event.target.value as CollectionDiscountType, discountValue: 0 }))} className="mt-1 w-full rounded-xl border border-amber-200 bg-white p-3">
+                    <option value="AMOUNT">Fixed amount ({getCurrencySymbol(currency)})</option>
+                    <option value="PERCENT">Percentage (%)</option>
+                  </select>
+                </label>
+                <Input label={paymentDraft.discountType === 'PERCENT' ? 'Discount (%)' : `Discount (${getCurrencySymbol(currency)})`} type="number" min="0" step="0.01" max={paymentDraft.discountType === 'PERCENT' ? 100 : Math.min(paymentCurrentTreatmentTotal, Math.max(0, paymentOriginalAmount - paymentServiceFeeAmount))} value={paymentDraft.discountValue ?? 0} onChange={(event: any) => setPaymentDraft((prev) => ({ ...prev, discountValue: event.target.value === '' ? 0 : Number(event.target.value) }))} />
+                {paymentDiscount.error ? <p role="alert" className="text-sm font-bold text-rose-700">{paymentDiscount.error}</p> : null}
+                <div className="flex justify-between text-sm font-bold text-amber-900"><span>Discount</span><span>-{formatCurrency(paymentDiscountAmount, currency)}</span></div>
+                <div className="flex justify-between border-t border-amber-200 pt-3 font-black"><span>Due after discount</span><span>{formatCurrency(paymentNetDue, currency)}</span></div>
+              </fieldset>
               <label className="block">
                 <span className="mb-2 block text-sm font-bold text-slate-700">
                   Amount received ({getCurrencySymbol(currency)})
@@ -7727,7 +7758,7 @@ const App: React.FC = () => {
                   inputMode="decimal"
                   min="0"
                   step="0.01"
-                  max={paymentOriginalAmount || undefined}
+                  max={paymentNetDue}
                   autoFocus
                   disabled={isSubmitting}
                   value={paymentAmountTendered}
@@ -7736,9 +7767,9 @@ const App: React.FC = () => {
                     const normalizedValue = Number.isFinite(rawValue) ? rawValue : 0;
                     setPaymentDraft((prev) => ({
                       ...prev,
-                      amountTendered: Math.max(0, Math.min(paymentOriginalAmount, normalizedValue)),
+                      amountTendered: Math.max(0, Math.min(paymentNetDue, normalizedValue)),
                       allocations: prev.splitPayment && prev.allocations.length === 2
-                        ? [prev.allocations[0], { ...prev.allocations[1], amount: Math.max(0, Math.min(paymentOriginalAmount, normalizedValue) - Number(prev.allocations[0].amount || 0)) }]
+                        ? [prev.allocations[0], { ...prev.allocations[1], amount: Math.max(0, Math.min(paymentNetDue, normalizedValue) - Number(prev.allocations[0].amount || 0)) }]
                         : prev.allocations
                     }));
                   }}
@@ -7746,7 +7777,7 @@ const App: React.FC = () => {
                 />
               </label>
 
-              <fieldset>
+              <fieldset disabled={isDiscountOnlySettlement}>
                 <div className="mb-2 flex items-center justify-between gap-3">
                   <legend className="block text-sm font-bold text-slate-700">Payment type</legend>
                   {splitPaymentsAvailable ? (
@@ -7758,7 +7789,7 @@ const App: React.FC = () => {
                       splitPayment: !prev.splitPayment,
                       paymentMethod: !prev.splitPayment ? 'MIXED' : 'UNKNOWN',
                       allocations: !prev.splitPayment
-                        ? [{ method: 'CASH', amount: Math.round(prev.amountTendered / 2 * 100) / 100 }, { method: 'KPAY', amount: Math.round((prev.amountTendered - prev.amountTendered / 2) * 100) / 100 }]
+                        ? [{ method: 'CASH', amount: Math.round(paymentAmountTendered / 2 * 100) / 100 }, { method: 'KPAY', amount: Math.round(paymentAmountTendered * 100) / 100 - Math.round(paymentAmountTendered / 2 * 100) / 100 }]
                         : []
                     }))}
                     className="text-sm font-bold text-emerald-700 hover:text-emerald-800 disabled:opacity-50"
@@ -7820,7 +7851,7 @@ const App: React.FC = () => {
                                 if (itemIndex === index) return { ...item, amount };
                                 if (itemIndex === prev.allocations.length - 1 && index !== prev.allocations.length - 1) {
                                   const otherTotal = prev.allocations.reduce((sum, candidate, candidateIndex) => candidateIndex === index || candidateIndex === itemIndex ? sum : sum + Number(candidate.amount || 0), 0);
-                                  return { ...item, amount: Math.max(0, Math.round((prev.amountTendered - otherTotal - amount) * 100) / 100) };
+                                  return { ...item, amount: Math.max(0, Math.round((paymentAmountTendered - otherTotal - amount) * 100) / 100) };
                                 }
                                 return item;
                               })
@@ -7865,17 +7896,17 @@ const App: React.FC = () => {
                     </p>
                   </div>
                   <p className="text-sm font-semibold text-emerald-700">
-                    {!paymentAllocationError
+                    {isDiscountOnlySettlement ? 'Fully discounted · No money received · ' : !paymentAllocationError
                       ? `${paymentDraft.splitPayment ? formatPaymentAllocations(effectivePaymentAllocations) : formatPaymentMethod(paymentDraft.paymentMethod)} · `
                       : 'Select a payment type · '}
-                    Balance reduces by {formatCurrency(paymentClearedAmount, currency)}
+                    Balance reduces by {formatCurrency(paymentClearedAmount + paymentDiscountAmount, currency)}
                   </p>
                 </div>
               </div>
 
               <button
                 type="submit"
-                disabled={isSubmitting || paymentAmountTendered <= 0 || paymentClearedAmount <= 0 || !!paymentAllocationError}
+                disabled={isSubmitting || !!paymentDiscount.error || (!isDiscountOnlySettlement && (paymentAmountTendered <= 0 || paymentClearedAmount <= 0)) || !!paymentAllocationError}
                 className="w-full rounded-2xl py-5 text-lg font-black shadow-lg transition hover:brightness-95 disabled:cursor-not-allowed disabled:opacity-50"
                 style={{
                   backgroundColor: paymentThemeColors.primary,
