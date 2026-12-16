@@ -253,4 +253,64 @@ describe('monthly report Excel workbook', () => {
     expect(byTreatment.B5.v).toBe(2);
     expect(byTreatment.A8.v).toBe('REPORT TOTAL');
   });
+
+  it('includes payment-only patients in Executive Summary, Treatment Detail, Payment Breakdown, and Balance-Only Payments sheet', async () => {
+    const source = buildMonthlyReport({
+      records: [{
+        id: 'treatment-dec', location_id: 'location-1', patient_id: 'patient-dec', patient_name: 'Aye Aye',
+        teeth: [], description: 'Crown', cost: 200000, doctorEarnings: 20000, date: '2026-12-04'
+      }],
+      allocationRecords: [
+        {
+          id: 'treatment-july', location_id: 'location-1', patient_id: 'patient-prior',
+          patient_name: 'Ma Phyo Yatu Khit', patient_age: 12, patient_phone: '09975541261',
+          patient_city: 'Yangon', patient_township: 'North Dagon', patient_type: 'OPT(ONP)',
+          doctor_name: 'Dr. Ortho', teeth: [], description: 'Follow Up', cost: 630000, date: '2026-07-18'
+        },
+        {
+          id: 'treatment-dec', location_id: 'location-1', patient_id: 'patient-dec', patient_name: 'Aye Aye',
+          teeth: [], description: 'Crown', cost: 200000, doctorEarnings: 20000, date: '2026-12-04'
+        }
+      ],
+      payments: [
+        {
+          id: 'pay-dec', patientId: 'patient-dec', amount: 200000, clearedAmount: 200000,
+          treatmentIds: ['treatment-dec'], date: '2026-12-04', type: 'FULL', remainingBalance: 0, paymentMethod: 'CASH'
+        },
+        {
+          id: 'pay-prior', patientId: 'patient-prior', amount: 100000, clearedAmount: 100000,
+          treatmentIds: [], date: '2026-12-04', type: 'PARTIAL', remainingBalance: 430000, paymentMethod: 'MMQR'
+        }
+      ],
+      costSummaries: {},
+      dateFrom: '2026-12-04',
+      dateTo: '2026-12-04'
+    });
+
+    const workbook = await buildMonthlyReportExcelWorkbook(source, { ...metadata, dateFrom: '2026-12-04', dateTo: '2026-12-04' });
+    expect(workbook.SheetNames).toContain('Balance-Only Payments');
+
+    const summary = workbook.Sheets['Executive Summary'];
+    expect(summary.A8.v).toBe('Payment-Only Patients');
+    expect(summary.B8.v).toBe(1);
+    expect(summary.A9.v).toBe('Payment-Only Receipts');
+    expect(summary.B9.v).toBe(100000);
+    expect(summary.E7.v).toBe(300000);
+
+    const detail = workbook.Sheets['Treatment Detail'];
+    expect([detail.B5.v, detail.B6.v]).toEqual(['Aye Aye', 'Ma Phyo Yatu Khit']);
+    expect(detail.H6.v).toBe('Prior balance payment');
+    expect(detail.J6.v).toBe(0);
+    expect(detail.K6.v).toBe(100000);
+    expect(detail.K7.v).toBe(300000);
+
+    const balanceOnly = workbook.Sheets['Balance-Only Payments'];
+    expect(balanceOnly.B5.v).toBe('Ma Phyo Yatu Khit');
+    expect(balanceOnly.H5.v).toBe('Prior balance payment');
+    expect(balanceOnly.I5.v).toBe('Dr. Ortho');
+    expect(balanceOnly.J5.v).toBe(100000);
+    expect(balanceOnly.A6.v).toBe('SUBTOTAL');
+    expect(balanceOnly.B6.v).toBe('1 patient');
+    expect(balanceOnly.J6.v).toBe(100000);
+  });
 });

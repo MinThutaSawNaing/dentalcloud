@@ -214,6 +214,10 @@ export interface PaymentRecord {
   serviceScope?: 'ACCOUNT' | 'BRANCH' | 'MIXED' | null;
   patientId: string;
   patient_name?: string;
+  patient_age?: number | null;
+  patient_phone?: string | null;
+  patient_city?: string | null;
+  patient_township?: string | null;
   patient_type?: string | null;
   amount: number;
   originalAmount?: number;

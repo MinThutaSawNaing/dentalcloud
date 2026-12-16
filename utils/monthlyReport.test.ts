@@ -104,15 +104,171 @@ describe('monthly report', () => {
       payments: [
         payment({ id: 'earlier', amount: 50, clearedAmount: 50, date: '2026-06-30' }),
         mixed, { ...mixed },
-        payment({ id: 'outside-scope', amount: 999, clearedAmount: 999, treatmentIds: ['other-branch-treatment'] }),
-        payment({ id: 'other-patient', patientId: 'other-patient', amount: 999, clearedAmount: 999, treatmentIds: [] })
+        payment({ id: 'outside-scope', amount: 999, clearedAmount: 999, treatmentIds: ['other-branch-treatment'] })
       ],
       costSummaries: {}, dateFrom: '2026-07-01', dateTo: '2026-07-31'
     });
 
-    expect(report.summary).toMatchObject({ payment: 150, balance: 850, periodCollected: 150 });
+    expect(report.summary).toMatchObject({ payment: 150, balance: 850, periodCollected: 150, paymentOnlyPatientCount: 0, paymentOnlyCollected: 0 });
     expect(report.detailRows).toHaveLength(1);
     expect(report.detailRows?.[0]).toMatchObject({ payment: 150, balance: 850 });
+  });
+
+  it('includes patients who only made a prior-treatment balance/installment payment in the period', () => {
+    const priorTreatment = record({
+      id: 'treatment-july',
+      patient_id: 'patient-prior',
+      patient_name: 'Ma Phyo Yatu Khit',
+      patient_age: 12,
+      patient_phone: '09975541261',
+      patient_city: 'Yangon',
+      patient_township: 'North Dagon',
+      patient_type: 'OPT(ONP)',
+      doctor_name: 'Dr. Ortho',
+      description: 'Follow Up',
+      cost: 630000,
+      date: '2026-07-18'
+    });
+    const decTreatment = record({
+      id: 'treatment-dec',
+      patient_id: 'patient-dec',
+      patient_name: 'Aye Aye',
+      cost: 200000,
+      date: '2026-12-04'
+    });
+
+    const report = buildMonthlyReport({
+      records: [decTreatment],
+      allocationRecords: [priorTreatment, decTreatment],
+      payments: [
+        payment({
+          id: 'pay-july',
+          patientId: 'patient-prior',
+          amount: 100000,
+          clearedAmount: 100000,
+          treatmentIds: ['treatment-july'],
+          paymentMethod: 'CASH',
+          date: '2026-07-18'
+        }),
+        payment({
+          id: 'pay-dec-installment',
+          patientId: 'patient-prior',
+          amount: 100000,
+          clearedAmount: 100000,
+          treatmentIds: [],
+          paymentMethod: 'MMQR',
+          date: '2026-12-04'
+        }),
+        payment({
+          id: 'pay-dec-treatment',
+          patientId: 'patient-dec',
+          amount: 200000,
+          clearedAmount: 200000,
+          treatmentIds: ['treatment-dec'],
+          paymentMethod: 'CASH',
+          date: '2026-12-04'
+        }),
+        payment({
+          id: 'pay-other-branch-linked',
+          patientId: 'patient-other-branch',
+          amount: 50000,
+          clearedAmount: 50000,
+          treatmentIds: ['other-branch-treatment'],
+          paymentMethod: 'CASH',
+          date: '2026-12-04'
+        })
+      ],
+      costSummaries: {},
+      dateFrom: '2026-12-04',
+      dateTo: '2026-12-04'
+    });
+
+    expect(report.rows).toHaveLength(1);
+    expect(report.summary).toMatchObject({
+      treatmentCount: 1,
+      patientCount: 1,
+      production: 200000,
+      payment: 200000,
+      balance: 0,
+      periodCollected: 300000,
+      paymentOnlyPatientCount: 1,
+      paymentOnlyCollected: 100000,
+      paymentBreakdown: {
+        treatment: 300000,
+        banking: 0,
+        cash: 200000,
+        otherMethods: 100000,
+        unassigned: 0,
+        serviceCharges: 0,
+        otherReceipts: 0
+      }
+    });
+    expect(report.detailRows).toHaveLength(2);
+    const paymentOnlyRow = report.detailRows?.find(row => row.patientId === 'patient-prior');
+    expect(paymentOnlyRow).toMatchObject({
+      date: '2026-12-04',
+      patientName: 'Ma Phyo Yatu Khit',
+      age: 12,
+      phone: '09975541261',
+      city: 'Yangon',
+      township: 'North Dagon',
+      patientType: 'OPT(ONP)',
+      treatment: 'Prior balance payment',
+      doctor: 'Dr. Ortho',
+      cost: 0,
+      payment: 100000,
+      balance: 0,
+      isPaymentOnly: true
+    });
+  });
+
+  it('includes payment-only patients with no treatment history using payment demographics even on zero-treatment days', () => {
+    const report = buildMonthlyReport({
+      records: [],
+      allocationRecords: [],
+      payments: [
+        payment({
+          id: 'pay-service-only',
+          patientId: 'patient-service-only',
+          patient_name: 'Daw Khin Htay Htay',
+          patient_age: 63,
+          patient_phone: '09895499436',
+          patient_type: 'CSR',
+          amount: 10000,
+          clearedAmount: 10000,
+          treatmentIds: [],
+          paymentMethod: 'CASH',
+          date: '2026-12-02',
+          receiptSnapshot: { payment: { serviceFeeAmount: 10000 } } as PaymentRecord['receiptSnapshot']
+        })
+      ],
+      costSummaries: {},
+      dateFrom: '2026-12-02',
+      dateTo: '2026-12-02'
+    });
+
+    expect(report.rows).toHaveLength(0);
+    expect(report.detailRows).toHaveLength(1);
+    expect(report.detailRows?.[0]).toMatchObject({
+      date: '2026-12-02',
+      patientName: 'Daw Khin Htay Htay',
+      age: 63,
+      phone: '09895499436',
+      patientType: 'CSR',
+      treatment: 'Service charge payment',
+      doctor: 'Unassigned',
+      cost: 0,
+      payment: 10000,
+      isPaymentOnly: true
+    });
+    expect(report.summary).toMatchObject({
+      treatmentCount: 0,
+      patientCount: 0,
+      production: 0,
+      periodCollected: 10000,
+      paymentOnlyPatientCount: 1,
+      paymentOnlyCollected: 10000
+    });
   });
 
   it('keeps a receipt after treatment debt is fully paid and respects cleared-amount fallback', () => {

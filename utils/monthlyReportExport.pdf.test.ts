@@ -54,4 +54,52 @@ describe('monthly report PDF collection labels', () => {
     expect(paymentTable.foot[0]).toEqual(['REPORT TOTAL', '', '160,000Ks', '50,000Ks', '0Ks', '100,000Ks', '310,000Ks', '10,000Ks', '0Ks', '320,000Ks']);
     expect(pdf.save).toHaveBeenCalledOnce();
   });
+
+  it('includes payment-only patients in the detail table, payment breakdown, and dedicated balance-only section', () => {
+    const report = buildMonthlyReport({
+      records: [{
+        id: 'treatment-dec', location_id: 'location-1', patient_id: 'patient-dec',
+        patient_name: 'Aye Aye', teeth: [], description: 'Crown', cost: 200000, date: '2026-12-04'
+      }],
+      allocationRecords: [
+        {
+          id: 'treatment-july', location_id: 'location-1', patient_id: 'patient-prior',
+          patient_name: 'Ma Phyo Yatu Khit', patient_age: 12, patient_phone: '09975541261',
+          patient_city: 'Yangon', patient_township: 'North Dagon', patient_type: 'OPT(ONP)',
+          doctor_name: 'Dr. Ortho', teeth: [], description: 'Follow Up', cost: 630000, date: '2026-07-18'
+        },
+        {
+          id: 'treatment-dec', location_id: 'location-1', patient_id: 'patient-dec',
+          patient_name: 'Aye Aye', teeth: [], description: 'Crown', cost: 200000, date: '2026-12-04'
+        }
+      ],
+      payments: [
+        {
+          id: 'pay-dec', patientId: 'patient-dec', amount: 200000, clearedAmount: 200000,
+          treatmentIds: ['treatment-dec'], date: '2026-12-04', type: 'FULL', remainingBalance: 0, paymentMethod: 'CASH'
+        },
+        {
+          id: 'pay-prior', patientId: 'patient-prior', amount: 100000, clearedAmount: 100000,
+          treatmentIds: [], date: '2026-12-04', type: 'PARTIAL', remainingBalance: 430000, paymentMethod: 'MMQR'
+        }
+      ],
+      costSummaries: {}, dateFrom: '2026-12-04', dateTo: '2026-12-04'
+    });
+
+    exportMonthlyReportToPDF(report, { ...metadata, dateFrom: '2026-12-04', dateTo: '2026-12-04' });
+
+    const text = pdf.text.mock.calls.map(call => call[0]);
+    expect(text).toContain('Balance / Payment-Only Patients (No Treatment in Period)');
+    const detail = vi.mocked(autoTable).mock.calls[0][1];
+    expect(detail.body).toEqual(expect.arrayContaining([
+      expect.arrayContaining(['2026-12-04', 'Ma Phyo Yatu Khit', '12', '09975541261', 'Yangon', 'North Dagon', 'OPT(ONP)', 'Prior balance payment', 'Dr. Ortho', '0Ks', '100,000Ks'])
+    ]));
+    const paymentTable = vi.mocked(autoTable).mock.calls[1][1];
+    expect(paymentTable.foot[0]).toEqual(['REPORT TOTAL', '', '0Ks', '200,000Ks', '100,000Ks', '0Ks', '300,000Ks', '0Ks', '0Ks', '300,000Ks']);
+    const balanceOnlyTable = vi.mocked(autoTable).mock.calls[2][1];
+    expect(balanceOnlyTable.body).toEqual([
+      ['2026-12-04', 'Ma Phyo Yatu Khit', '12', '09975541261', 'Yangon', 'North Dagon', 'OPT(ONP)', 'Prior balance payment', 'Dr. Ortho', '100,000Ks']
+    ]);
+    expect(balanceOnlyTable.foot[0]).toEqual(['SUBTOTAL', '1 patient', '', '', '', '', '', '', '', '100,000Ks']);
+  });
 });

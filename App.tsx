@@ -5734,19 +5734,29 @@ const App: React.FC = () => {
                     const session = auth.getSession();
                     const restrictedLocationId = getSessionRestrictedLocationId(session);
                     const queryLocationId = restrictedLocationId || (dashboardLocationId === ALL_BRANCHES_VALUE ? undefined : dashboardLocationId);
-                    onProgress({ percent: 8, label: 'Loading treatments…' });
+                    onProgress({ percent: 8, label: 'Loading treatments & period payments…' });
+                    const periodPayments = await api.finance.getMonthlyReportPeriodPayments({
+                      locationId: queryLocationId,
+                      dateFrom,
+                      dateTo
+                    });
+                    const periodPaymentPatientIds = Array.from(new Set(periodPayments.map(payment => payment.patientId).filter(Boolean)));
                     const { records, allocationRecords } = await api.treatments.getMonthlyReportRecords({
                       locationId: queryLocationId,
                       dateFrom,
                       dateTo,
+                      extraPatientIds: periodPaymentPatientIds,
                       onProgress: (completed, total) => onProgress({
-                        percent: 8 + Math.round((completed / Math.max(total, 1)) * 35),
+                        percent: 14 + Math.round((completed / Math.max(total, 1)) * 31),
                         label: `Loading treatment history ${completed}/${total}…`
                       })
                     });
                     onProgress({ percent: 45, label: 'Treatment history loaded' });
-                    const patientIds = Array.from(new Set(records.map(record => record.patient_id).filter(Boolean)));
-                    const [payments, costSummaries] = await Promise.all([
+                    const patientIds = Array.from(new Set([
+                      ...records.map(record => record.patient_id).filter(Boolean),
+                      ...periodPaymentPatientIds
+                    ]));
+                    const [historyPayments, costSummaries] = await Promise.all([
                       api.finance.getMonthlyReportPayments({
                         locationId: queryLocationId,
                         dateTo,
@@ -5764,6 +5774,7 @@ const App: React.FC = () => {
                         })
                       })
                     ]);
+                    const payments = [...periodPayments, ...historyPayments];
                     onProgress({ percent: 86, label: 'Calculating balances and profit…' });
                     const { buildMonthlyReport } = await import('./utils/monthlyReport');
                     const report = buildMonthlyReport({ records, allocationRecords, payments, costSummaries, dateFrom, dateTo });

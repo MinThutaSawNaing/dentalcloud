@@ -42,6 +42,7 @@ export interface MonthlyReportRow {
   cost: number;
   payment: number;
   paymentBreakdown?: MonthlyReportPaymentBreakdown;
+  isPaymentOnly?: boolean;
   balance: number;
   labCost: number;
   materialCost: number;
@@ -85,6 +86,8 @@ export interface MonthlyReportSummary {
   // for compatibility with callers supplying treatment-only report fixtures.
   periodCollected?: number;
   paymentBreakdown?: MonthlyReportPaymentBreakdown;
+  paymentOnlyPatientCount?: number;
+  paymentOnlyCollected?: number;
 }
 
 export interface MonthlyReportGroup {
@@ -240,6 +243,7 @@ export const groupMonthlyReportDetailRows = (rows: MonthlyReportRow[]): MonthlyR
       paymentBreakdown: sortedGroup.some(row => row.paymentBreakdown)
         ? sortedGroup.reduce((total, row) => sumBreakdowns(total, row.paymentBreakdown), emptyBreakdown())
         : undefined,
+      ...(sortedGroup.every(row => row.isPaymentOnly) ? { isPaymentOnly: true } : {}),
       balance,
       labCost,
       materialCost,
@@ -287,38 +291,84 @@ const buildPaymentByTreatment = (allocations: ReturnType<typeof buildPaymentAllo
   }, new Map<string, number>());
 };
 
+const firstTrimmed = (...values: Array<string | null | undefined>): string => {
+  for (const value of values) {
+    const trimmed = value?.trim();
+    if (trimmed) return trimmed;
+  }
+  return '';
+};
+
+const parseAge = (...values: Array<number | null | undefined>): number | null => {
+  for (const value of values) {
+    if (value !== null && value !== undefined && String(value).trim() !== '' && Number.isFinite(Number(value))) {
+      return Number(value);
+    }
+  }
+  return null;
+};
+
 const buildDateBasedDetailRows = (
   treatmentRows: MonthlyReportRow[],
   allocationRecords: MonthlyReportSourceRecord[],
   payments: PaymentRecord[],
+  paymentAllocations: ReturnType<typeof buildPaymentAllocations>,
   dateFrom?: string,
   dateTo?: string
 ): MonthlyReportRow[] => {
-  if (treatmentRows.length === 0) return [];
+  const uniquePayments = dedupePaymentRecords(payments);
+  if (treatmentRows.length === 0 && uniquePayments.length === 0) return [];
 
-  const inferredFrom = treatmentRows.reduce((earliest, row) => row.date < earliest ? row.date : earliest, treatmentRows[0].date);
-  const inferredTo = treatmentRows.reduce((latest, row) => row.date > latest ? row.date : latest, treatmentRows[0].date);
+  const dateSource = treatmentRows.length > 0
+    ? treatmentRows.map(row => row.date).filter(Boolean)
+    : uniquePayments.map(payment => payment.date).filter(Boolean);
+  const inferredFrom = dateSource.length > 0
+    ? dateSource.reduce((earliest, value) => value < earliest ? value : earliest, dateSource[0])
+    : '';
+  const inferredTo = dateSource.length > 0
+    ? dateSource.reduce((latest, value) => value > latest ? value : latest, dateSource[0])
+    : '';
   const from = dateFrom || inferredFrom;
   const to = dateTo || inferredTo;
   const recordsById = new Map(allocationRecords.map(record => [record.id, record]));
   const reportPatientIds = new Set(treatmentRows.map(row => row.patientId));
-  const paymentByPatientDate = new Map<string, { amount: number; breakdown: MonthlyReportPaymentBreakdown; paymentIds: string[]; treatmentIds: string[] }>();
+  const allocatedTreatmentIdsByPayment = new Map<string, string[]>();
+  paymentAllocations.forEach((allocation) => {
+    const list = allocatedTreatmentIdsByPayment.get(allocation.paymentId) || [];
+    if (!list.includes(allocation.treatmentId)) list.push(allocation.treatmentId);
+    allocatedTreatmentIdsByPayment.set(allocation.paymentId, list);
+  });
+
+  const paymentByPatientDate = new Map<string, {
+    amount: number;
+    breakdown: MonthlyReportPaymentBreakdown;
+    paymentIds: string[];
+    treatmentIds: string[];
+    payments: PaymentRecord[];
+  }>();
 
   // Collections are receipts, not commissionable treatment allocations. The
   // latter deliberately omit non-treatment charges and cap at outstanding debt.
-  dedupePaymentRecords(payments).forEach((payment) => {
-    if (payment.date < from || payment.date > to || !reportPatientIds.has(payment.patientId)) return;
+  uniquePayments.forEach((payment) => {
+    if (!payment.date || (from && payment.date < from) || (to && payment.date > to) || !payment.patientId) return;
     const treatmentIds = getPaymentTreatmentIds(payment);
     // Preserve the existing branch/scope guard for explicitly linked receipts.
     if (treatmentIds.some(id => recordsById.get(id)?.patient_id !== payment.patientId)) return;
     const amount = positiveMoney(getPaymentReceivedAmount(payment));
     if (amount <= 0) return;
     const key = `${payment.patientId}|${payment.date}`;
-    const current = paymentByPatientDate.get(key) || { amount: 0, breakdown: emptyBreakdown(), paymentIds: [], treatmentIds: [] };
+    const current = paymentByPatientDate.get(key) || {
+      amount: 0,
+      breakdown: emptyBreakdown(),
+      paymentIds: [],
+      treatmentIds: [],
+      payments: []
+    };
     current.amount = money(current.amount + amount);
     current.breakdown = sumBreakdowns(current.breakdown, buildReceiptBreakdown(payment, amount));
     current.paymentIds.push(payment.id);
     current.treatmentIds = Array.from(new Set([...current.treatmentIds, ...treatmentIds]));
+    current.payments.push(payment);
     paymentByPatientDate.set(key, current);
   });
 
@@ -347,31 +397,63 @@ const buildDateBasedDetailRows = (
     paymentByPatientDate.delete(key);
   });
 
-  // A payment made on a later date has no treatment production. Add it as a
-  // separate zero-production detail row so the report shows the collection on
-  // the day it actually happened.
+  // Payments made without a same-day treatment (including later balance payments
+  // and payment-only patients whose treatments were in an earlier period) appear
+  // as zero-production detail rows on the day the receipt was collected.
   paymentByPatientDate.forEach((collection, key) => {
     const [patientId, paymentDate] = key.split('|');
+    const isPaymentOnly = !reportPatientIds.has(patientId);
     const patient = allocationRecords.find(record => record.patient_id === patientId);
-    if (!patient) return;
     const linkedTreatments = collection.treatmentIds
       .map(treatmentId => recordsById.get(treatmentId))
       .filter((record): record is MonthlyReportSourceRecord => Boolean(record));
+    const allocatedTreatments = isPaymentOnly && linkedTreatments.length === 0
+      ? Array.from(new Set(collection.paymentIds.flatMap(id => allocatedTreatmentIdsByPayment.get(id) || [])))
+          .map(treatmentId => recordsById.get(treatmentId))
+          .filter((record): record is MonthlyReportSourceRecord => Boolean(record))
+      : [];
+    const doctorSourceTreatments = linkedTreatments.length > 0 ? linkedTreatments : allocatedTreatments;
+    const treatmentLabel = isPaymentOnly
+      ? (linkedTreatments.length > 0 || allocatedTreatments.length > 0 || collection.breakdown.treatment > 0
+        ? 'Prior balance payment'
+        : collection.breakdown.serviceCharges > 0 && collection.breakdown.otherReceipts === 0
+          ? 'Service charge payment'
+          : 'Payment')
+      : (linkedTreatments.length > 0 ? 'Balance payment' : 'Payment');
+
     detailRows.push({
       treatmentId: `payment-${collection.paymentIds.join('|')}`,
       date: paymentDate,
       patientId,
-      patientName: patient.patient_name?.trim() || 'Unknown patient',
-      age: patient.patient_age !== null && patient.patient_age !== undefined && Number.isFinite(Number(patient.patient_age)) ? Number(patient.patient_age) : null,
-      phone: patient.patient_phone?.trim() || 'Not recorded',
-      city: patient.patient_city?.trim() || 'Not recorded',
-      township: patient.patient_township?.trim() || 'Not recorded',
-      patientType: patient.patient_type?.trim() || 'Not assigned',
-      treatment: linkedTreatments.length > 0 ? 'Balance payment' : 'Payment',
-      doctor: Array.from(new Set(linkedTreatments.map(record => record.doctor_name?.trim()).filter(Boolean))).join('; ') || 'Unassigned',
+      patientName: firstTrimmed(
+        patient?.patient_name,
+        ...collection.payments.map(payment => payment.patient_name),
+        ...collection.payments.map(payment => payment.receiptSnapshot?.patient?.name)
+      ) || 'Unknown patient',
+      age: parseAge(patient?.patient_age, ...collection.payments.map(payment => payment.patient_age)),
+      phone: firstTrimmed(
+        patient?.patient_phone,
+        ...collection.payments.map(payment => payment.patient_phone),
+        ...collection.payments.map(payment => payment.receiptSnapshot?.patient?.phone)
+      ) || 'Not recorded',
+      city: firstTrimmed(
+        patient?.patient_city,
+        ...collection.payments.map(payment => payment.patient_city)
+      ) || 'Not recorded',
+      township: firstTrimmed(
+        patient?.patient_township,
+        ...collection.payments.map(payment => payment.patient_township)
+      ) || 'Not recorded',
+      patientType: firstTrimmed(
+        patient?.patient_type,
+        ...collection.payments.map(payment => payment.patient_type)
+      ) || 'Not assigned',
+      treatment: treatmentLabel,
+      doctor: Array.from(new Set(doctorSourceTreatments.map(record => record.doctor_name?.trim()).filter(Boolean))).join('; ') || 'Unassigned',
       cost: 0,
       payment: collection.amount,
       paymentBreakdown: collection.breakdown,
+      ...(isPaymentOnly ? { isPaymentOnly: true } : {}),
       balance: 0,
       labCost: 0,
       materialCost: 0,
@@ -472,14 +554,17 @@ export const buildMonthlyReport = (data: MonthlyReportData): MonthlyReport => {
     };
   }).sort((a, b) => a.date.localeCompare(b.date) || a.patientName.localeCompare(b.patientName) || a.treatmentId.localeCompare(b.treatmentId));
 
-  const detailRows = buildDateBasedDetailRows(rows, allocationRecords, data.payments, data.dateFrom, data.dateTo);
+  const detailRows = buildDateBasedDetailRows(rows, allocationRecords, data.payments, paymentAllocations, data.dateFrom, data.dateTo);
+  const paymentOnlyRows = detailRows.filter(row => row.isPaymentOnly);
   return {
     rows,
     detailRows,
     summary: {
       ...summarizeRows(rows),
       periodCollected: money(detailRows.reduce((sum, row) => sum + row.payment, 0)),
-      paymentBreakdown: detailRows.reduce((total, row) => sumBreakdowns(total, row.paymentBreakdown), emptyBreakdown())
+      paymentBreakdown: detailRows.reduce((total, row) => sumBreakdowns(total, row.paymentBreakdown), emptyBreakdown()),
+      paymentOnlyPatientCount: new Set(paymentOnlyRows.map(row => row.patientId).filter(Boolean)).size,
+      paymentOnlyCollected: money(paymentOnlyRows.reduce((sum, row) => sum + row.payment, 0))
     },
     byTreatment: groupRows(rows, row => row.treatment),
     byDoctor: groupRows(rows, row => row.doctor),

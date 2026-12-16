@@ -683,6 +683,18 @@ const mapPaymentRow = (row: any): PaymentRecord => {
   serviceScope: row.service_scope || null,
   patientId: row.patient_id,
   patient_name: row.patients?.name || row.patient_name,
+  ...(row.patients?.age !== undefined || row.patient_age !== undefined
+    ? { patient_age: row.patients?.age ?? row.patient_age ?? null }
+    : {}),
+  ...(row.patients?.phone !== undefined || row.patient_phone !== undefined
+    ? { patient_phone: row.patients?.phone || row.patient_phone || null }
+    : {}),
+  ...(row.patients?.city !== undefined || row.patient_city !== undefined
+    ? { patient_city: row.patients?.city || row.patient_city || null }
+    : {}),
+  ...(row.patients?.township !== undefined || row.patients?.state_region !== undefined || row.patient_township !== undefined
+    ? { patient_township: row.patients?.township || row.patients?.state_region || row.patient_township || null }
+    : {}),
   patient_type: row.patients?.patient_type || row.patient_type || null,
   amount: Number(row.amount || 0),
   originalAmount: Number(row.original_amount ?? row.amount ?? 0),
@@ -3958,11 +3970,13 @@ export const api = {
       locationId,
       dateFrom,
       dateTo,
+      extraPatientIds,
       onProgress
     }: {
       locationId?: string;
       dateFrom: string;
       dateTo: string;
+      extraPatientIds?: string[];
       onProgress?: (completed: number, total: number) => void;
     }): Promise<{ records: MonthlyReportSourceRecord[]; allocationRecords: MonthlyReportSourceRecord[] }> => {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(dateFrom) || !/^\d{4}-\d{2}-\d{2}$/.test(dateTo) || dateFrom > dateTo) {
@@ -4024,19 +4038,24 @@ export const api = {
       };
 
       let records = await loadPages(dateFrom);
-      if (records.length === 0) return { records: [], allocationRecords: [] };
-      const entriesByTreatment = await getDoctorEarningEntriesByTreatmentIds(records.map(record => record.id));
-      records = records.map(record => {
-        const entries = entriesByTreatment.get(record.id);
-        if (!entries?.length) return record;
-        return {
-          ...record,
-          doctorEarnings: entries
-            .filter(entry => entry.paymentDate <= dateTo)
-            .reduce((sum, entry) => sum + Number(entry.earnings || 0), 0)
-        };
-      });
-      const patientBatches = chunkMonthlyReportPatientIds(records.map(record => record.patient_id));
+      const patientBatches = chunkMonthlyReportPatientIds([
+        ...records.map(record => record.patient_id),
+        ...(extraPatientIds || [])
+      ]);
+      if (records.length === 0 && patientBatches.length === 0) return { records: [], allocationRecords: [] };
+      if (records.length > 0) {
+        const entriesByTreatment = await getDoctorEarningEntriesByTreatmentIds(records.map(record => record.id));
+        records = records.map(record => {
+          const entries = entriesByTreatment.get(record.id);
+          if (!entries?.length) return record;
+          return {
+            ...record,
+            doctorEarnings: entries
+              .filter(entry => entry.paymentDate <= dateTo)
+              .reduce((sum, entry) => sum + Number(entry.earnings || 0), 0)
+          };
+        });
+      }
       const allocationRecords: MonthlyReportSourceRecord[] = [];
       onProgress?.(1, patientBatches.length + 1);
       // Run bounded requests sequentially to avoid a burst of long PostgREST URLs at the proxy.
@@ -4965,6 +4984,51 @@ export const api = {
         .limit(1);
       return !error;
     },
+    getMonthlyReportPeriodPayments: async ({ locationId, dateFrom, dateTo }: { locationId?: string; dateFrom: string; dateTo: string }): Promise<PaymentRecord[]> => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dateFrom) || !/^\d{4}-\d{2}-\d{2}$/.test(dateTo) || dateFrom > dateTo) {
+        throw new Error('A valid monthly report date range is required.');
+      }
+      const pageSize = 1000;
+      const payments: PaymentRecord[] = [];
+      for (let offset = 0; ; offset += pageSize) {
+        const buildQuery = (withRelations: boolean, regionColumn: 'township' | 'state_region' = 'township') => {
+          let query = supabase
+            .from('payments')
+            .select(withRelations
+              ? `*, patients(name, age, phone, city, ${regionColumn}, balance, patient_type), payment_allocations(id, payment_id, payment_method, amount, reference), payment_corrections(id, payment_id, old_amount, new_amount, old_method, new_method, old_allocations, new_allocations, reason, edited_by, edited_at, editor:users!payment_corrections_edited_by_fkey(username))`
+              : '*')
+            .gte('payment_date', dateFrom)
+            .lte('payment_date', dateTo)
+            .order('payment_date', { ascending: true })
+            .order('id', { ascending: true })
+            .range(offset, offset + pageSize - 1);
+          if (locationId) query = query.eq('location_id', locationId);
+          return query;
+        };
+
+        let { data, error }: { data: any[] | null; error: any } = await buildQuery(true);
+        if (error && isMissingColumnError(error, 'township')) {
+          const legacyRegionFallback = await buildQuery(true, 'state_region');
+          data = legacyRegionFallback.data;
+          error = legacyRegionFallback.error;
+        }
+        if (error && isOptionalRelationAccessError(error, ['patients', 'payment_allocations', 'payment_corrections', 'users'])) {
+          const fallback = await buildQuery(false);
+          data = fallback.data;
+          error = fallback.error;
+        }
+        if (error) {
+          if (isMissingRelationError(error, 'payments')) {
+            throw new Error('Monthly Report payment data is unavailable because payment storage is not installed.');
+          }
+          throw new Error(error.message || 'Monthly report payments could not be loaded.');
+        }
+        const page = data || [];
+        payments.push(...page.map(mapPaymentRow));
+        if (page.length < pageSize) break;
+      }
+      return payments;
+    },
     getMonthlyReportPayments: async ({ locationId, dateTo, patientIds, onProgress }: { locationId?: string; dateTo: string; patientIds: string[]; onProgress?: (completed: number, total: number) => void }): Promise<PaymentRecord[]> => {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(dateTo)) throw new Error('A valid monthly report end date is required.');
       const patientBatches = chunkMonthlyReportPatientIds(patientIds);
@@ -4974,11 +5038,11 @@ export const api = {
       for (let batchIndex = 0; batchIndex < patientBatches.length; batchIndex += 1) {
         const patientBatch = patientBatches[batchIndex];
         for (let offset = 0; ; offset += pageSize) {
-        const buildQuery = (withRelations: boolean) => {
+        const buildQuery = (withRelations: boolean, regionColumn: 'township' | 'state_region' = 'township') => {
           let query = supabase
             .from('payments')
             .select(withRelations
-              ? '*, patients(name, balance, patient_type), payment_allocations(id, payment_id, payment_method, amount, reference), payment_corrections(id, payment_id, old_amount, new_amount, old_method, new_method, old_allocations, new_allocations, reason, edited_by, edited_at, editor:users!payment_corrections_edited_by_fkey(username))'
+              ? `*, patients(name, age, phone, city, ${regionColumn}, balance, patient_type), payment_allocations(id, payment_id, payment_method, amount, reference), payment_corrections(id, payment_id, old_amount, new_amount, old_method, new_method, old_allocations, new_allocations, reason, edited_by, edited_at, editor:users!payment_corrections_edited_by_fkey(username))`
               : '*')
             .lte('payment_date', dateTo)
             .order('payment_date', { ascending: true })
@@ -4990,6 +5054,11 @@ export const api = {
         };
 
         let { data, error }: { data: any[] | null; error: any } = await buildQuery(true);
+        if (error && isMissingColumnError(error, 'township')) {
+          const legacyRegionFallback = await buildQuery(true, 'state_region');
+          data = legacyRegionFallback.data;
+          error = legacyRegionFallback.error;
+        }
         if (error && isOptionalRelationAccessError(error, ['patients', 'payment_allocations', 'payment_corrections', 'users'])) {
           const fallback = await buildQuery(false);
           data = fallback.data;
