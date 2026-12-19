@@ -5,7 +5,9 @@ import {
   buildPaymentReceiptSnapshot,
   getOutstandingPreviousTreatments,
   getReceiptTreatmentAllocationAmount,
+  getUncapturedCurrentTreatmentsForPayment,
   getUncapturedMedicineSalesForReceipt,
+  hydratePaymentReceiptSnapshotTreatments,
   mergeTreatmentRecordsById,
   normalizePaymentReceiptSnapshot,
   removePatientTreatmentRecords,
@@ -564,5 +566,265 @@ describe('paymentReceipt', () => {
     expect(normalized).not.toBeNull();
     expect(normalized?.treatments?.[0]).toMatchObject({ id: 'tr-legacy', description: 'Cleaning' });
     expect(normalized?.treatments?.[0]).not.toHaveProperty('doctorName');
+  });
+
+  it('includes ISO timestamp treatment dates on the same day in outstanding previous treatments', () => {
+    const treatments = [
+      {
+        id: 'iso-same-day',
+        location_id: 'branch-1',
+        patient_id: 'patient-1',
+        teeth: [11],
+        description: 'Scaling',
+        cost: 50_000,
+        date: '2026-12-19T08:30:00Z'
+      }
+    ] as ClinicalRecord[];
+
+    expect(getOutstandingPreviousTreatments({
+      patientId: 'patient-1',
+      receiptDate: '2026-12-19',
+      treatments,
+      payments: [],
+      currentTreatmentIds: []
+    })).toEqual([{ id: 'iso-same-day', date: '2026-12-19T08:30:00Z', description: 'Scaling' }]);
+  });
+
+  it('recovers uncaptured same-day unpaid treatments when latestTreatmentBatch is empty', () => {
+    const treatments = [
+      { id: 'old-crown', location_id: 'branch-1', patient_id: 'patient-1', teeth: [16], description: 'Crown', cost: 200_000, date: '2026-11-01' },
+      { id: 'paid-today', location_id: 'branch-1', patient_id: 'patient-1', teeth: [11], description: 'X-Ray', cost: 20_000, date: '2026-12-19' },
+      { id: 'doctor-filling', location_id: 'branch-1', patient_id: 'patient-1', doctor_id: 'doc-1', doctor_name: 'Dr. Thiri', teeth: [12], description: 'Composite Filling', cost: 80_000, date: '2026-12-19' },
+      { id: 'foc-followup', location_id: 'branch-1', patient_id: 'patient-1', teeth: [], description: 'Follow Up', cost: 0, date: '2026-12-19' },
+      { id: 'other-branch', location_id: 'branch-2', patient_id: 'patient-1', teeth: [], description: 'Other Branch Scaling', cost: 30_000, date: '2026-12-19' }
+    ] as ClinicalRecord[];
+    const payments = [
+      { id: 'pay-xray', patientId: 'patient-1', amount: 20_000, date: '2026-12-19', type: 'PARTIAL', remainingBalance: 280_000, treatmentIds: ['paid-today'] }
+    ] as PaymentRecord[];
+
+    const recovered = getUncapturedCurrentTreatmentsForPayment({
+      patientId: 'patient-1',
+      paymentDate: '2026-12-19',
+      patientBalance: 280_000,
+      locationId: 'branch-1',
+      latestTreatmentBatch: [],
+      treatments,
+      payments
+    });
+
+    expect(recovered.map((item) => item.id)).toEqual(['doctor-filling', 'foc-followup']);
+  });
+
+  it('does not treat a partially paid same-day treatment as a fresh full-cost current treatment', () => {
+    const treatments = [
+      { id: 'today-crown', location_id: 'branch-1', patient_id: 'patient-1', teeth: [16], description: 'Crown', cost: 100_000, date: '2026-12-19' }
+    ] as ClinicalRecord[];
+    const payments = [
+      { id: 'pay-partial', patientId: 'patient-1', amount: 40_000, date: '2026-12-19', type: 'PARTIAL', remainingBalance: 60_000 }
+    ] as PaymentRecord[];
+
+    expect(getUncapturedCurrentTreatmentsForPayment({
+      patientId: 'patient-1',
+      paymentDate: '2026-12-19',
+      patientBalance: 60_000,
+      locationId: 'branch-1',
+      latestTreatmentBatch: [],
+      treatments,
+      payments
+    })).toEqual([]);
+  });
+
+  it('hydrates linked treatment lines when reprinting a legacy payment without a stored snapshot', () => {
+    const treatments = [
+      {
+        id: 'tr-1',
+        location_id: 'branch-1',
+        patient_id: 'patient-1',
+        doctor_id: 'doc-1',
+        doctor_name: 'Dr. Thiri',
+        teeth: [11],
+        description: 'Composite Filling',
+        cost: 80_000,
+        standardCost: 80_000,
+        discountAmount: 0,
+        date: '2026-12-10'
+      }
+    ] as ClinicalRecord[];
+    const payment: PaymentRecord = {
+      id: 'pay-legacy-1',
+      patientId: 'patient-1',
+      patient_name: 'Aye Aye',
+      amount: 80_000,
+      date: '2026-12-10',
+      type: 'FULL',
+      balanceBefore: 80_000,
+      remainingBalance: 0,
+      paymentMethod: 'CASH',
+      treatmentIds: ['tr-1'],
+      receiptNumber: 'REC-LEGACY-1'
+    };
+
+    const legacySnapshot = buildLegacyPaymentReceiptSnapshot(payment, clinic);
+    const hydrated = hydratePaymentReceiptSnapshotTreatments({
+      snapshot: legacySnapshot,
+      payment,
+      treatments,
+      payments: [payment]
+    });
+
+    expect(hydrated.treatments).toEqual([
+      {
+        id: 'tr-1',
+        date: '2026-12-10',
+        description: 'Composite Filling',
+        doctorId: 'doc-1',
+        doctorName: 'Dr. Thiri',
+        teeth: [11],
+        finalCost: 80_000,
+        standardCost: 80_000,
+        discountAmount: 0,
+        pricingNote: null
+      }
+    ]);
+  });
+
+  it('hydrates same-day uncaptured treatments and prior treatment references when reprinting an empty-treatment snapshot', () => {
+    const treatments = [
+      {
+        id: 'old-crown',
+        location_id: 'branch-1',
+        patient_id: 'patient-1',
+        teeth: [16],
+        description: 'Crown',
+        cost: 200_000,
+        date: '2026-11-01',
+        created_at: '2026-11-01T09:00:00Z'
+      },
+      {
+        id: 'same-day-scaling',
+        location_id: 'branch-1',
+        patient_id: 'patient-1',
+        doctor_id: 'doc-2',
+        doctor_name: 'Dr. Ko',
+        teeth: [21],
+        description: 'Scaling',
+        cost: 50_000,
+        date: '2026-12-19',
+        created_at: '2026-12-19T09:00:00Z'
+      },
+      {
+        id: 'later-same-day',
+        location_id: 'branch-1',
+        patient_id: 'patient-1',
+        teeth: [22],
+        description: 'Polishing',
+        cost: 30_000,
+        date: '2026-12-19',
+        created_at: '2026-12-19T14:00:00Z'
+      }
+    ] as ClinicalRecord[];
+
+    const payment: PaymentRecord = {
+      id: 'pay-empty-snap',
+      patientId: 'patient-1',
+      patient_name: 'Aye Aye',
+      amount: 150_000,
+      date: '2026-12-19',
+      createdAt: '2026-12-19T10:00:00Z',
+      type: 'PARTIAL',
+      balanceBefore: 250_000,
+      remainingBalance: 100_000,
+      paymentMethod: 'CASH',
+      treatmentIds: [],
+      receiptNumber: 'REC-EMPTY-1',
+      receiptSnapshot: buildPaymentReceiptSnapshot({
+        patient: { id: 'patient-1', location_id: 'branch-1', name: 'Aye Aye', email: '', phone: '', balance: 100_000, loyalty_points: 0 },
+        amountPaid: 150_000,
+        paymentMethod: 'CASH',
+        paymentDate: '2026-12-19',
+        createdAt: '2026-12-19T10:00:00Z',
+        receiptNumber: 'REC-EMPTY-1',
+        balanceBefore: 250_000,
+        balanceAfter: 100_000,
+        paymentStatus: 'PARTIAL',
+        treatments: [],
+        previousTreatments: [
+          { id: 'old-crown', date: '2026-11-01', description: 'Crown' },
+          { id: 'same-day-scaling', date: '2026-12-19', description: 'Scaling' }
+        ],
+        clinic
+      })
+    };
+
+    const hydrated = hydratePaymentReceiptSnapshotTreatments({
+      snapshot: payment.receiptSnapshot!,
+      payment,
+      treatments,
+      payments: [payment]
+    });
+
+    expect(hydrated.treatments?.map((item) => item.id)).toEqual(['same-day-scaling']);
+    expect(hydrated.treatments?.[0]).toMatchObject({ doctorName: 'Dr. Ko', finalCost: 50_000 });
+    expect(hydrated.previousTreatments).toEqual([{ id: 'old-crown', date: '2026-11-01', description: 'Crown' }]);
+  });
+
+  it('hydrates sequential same-day unlinked payments without overstating treatment cost on the second receipt', () => {
+    const treatments = [
+      {
+        id: 'crown-1',
+        location_id: 'branch-1',
+        patient_id: 'patient-1',
+        teeth: [16],
+        description: 'Crown',
+        cost: 500_000,
+        date: '2026-12-19',
+        created_at: '2026-12-19T09:00:00Z'
+      }
+    ] as ClinicalRecord[];
+
+    const firstPayment: PaymentRecord = {
+      id: 'pay-1',
+      patientId: 'patient-1',
+      patient_name: 'Aye Aye',
+      amount: 200_000,
+      date: '2026-12-19',
+      createdAt: '2026-12-19T09:30:00Z',
+      type: 'PARTIAL',
+      balanceBefore: 500_000,
+      remainingBalance: 300_000,
+      paymentMethod: 'CASH',
+      receiptNumber: 'REC-1'
+    };
+    const secondPayment: PaymentRecord = {
+      id: 'pay-2',
+      patientId: 'patient-1',
+      patient_name: 'Aye Aye',
+      amount: 300_000,
+      date: '2026-12-19',
+      createdAt: '2026-12-19T15:00:00Z',
+      type: 'FULL',
+      balanceBefore: 300_000,
+      remainingBalance: 0,
+      paymentMethod: 'CASH',
+      receiptNumber: 'REC-2'
+    };
+
+    const firstHydrated = hydratePaymentReceiptSnapshotTreatments({
+      snapshot: buildLegacyPaymentReceiptSnapshot(firstPayment, clinic),
+      payment: firstPayment,
+      treatments,
+      payments: [firstPayment, secondPayment]
+    });
+    const secondHydrated = hydratePaymentReceiptSnapshotTreatments({
+      snapshot: buildLegacyPaymentReceiptSnapshot(secondPayment, clinic),
+      payment: secondPayment,
+      treatments,
+      payments: [firstPayment, secondPayment]
+    });
+
+    expect(firstHydrated.treatments?.map((item) => item.id)).toEqual(['crown-1']);
+    expect(firstHydrated.previousTreatments).toBeUndefined();
+    expect(secondHydrated.treatments).toBeUndefined();
+    expect(secondHydrated.previousTreatments).toEqual([{ id: 'crown-1', date: '2026-12-19', description: 'Crown' }]);
   });
 });

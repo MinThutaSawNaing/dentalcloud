@@ -1,8 +1,8 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import type { ClinicalRecord, Patient } from '../types';
-import { buildPaymentReceiptSnapshot } from '../utils/paymentReceipt';
+import type { ClinicalRecord, Patient, PaymentRecord } from '../types';
+import { buildLegacyPaymentReceiptSnapshot, buildPaymentReceiptSnapshot, hydratePaymentReceiptSnapshotTreatments } from '../utils/paymentReceipt';
 import Receipt from './Receipt';
 
 const patient: Patient = {
@@ -120,5 +120,68 @@ describe('balance payment receipts', () => {
     expect(receipt).toContain('Crown');
     expect(receipt).toContain('Nov 1, 2026');
     expect(receipt).not.toContain('T00:00:00');
+  });
+
+  it.each(['A4', 'THERMAL_80MM'] as const)('prints hydrated treatment history on reprinted legacy receipts on %s', (receiptSize) => {
+    const payment: PaymentRecord = {
+      id: 'pay-reprint-1',
+      patientId: patient.id,
+      patient_name: patient.name,
+      amount: 150_000,
+      date: '2026-12-19',
+      createdAt: '2026-12-19T10:00:00Z',
+      type: 'PARTIAL',
+      balanceBefore: 250_000,
+      remainingBalance: 100_000,
+      paymentMethod: 'CASH',
+      receiptNumber: 'REC-REPRINT-1'
+    };
+    const treatments: ClinicalRecord[] = [
+      {
+        id: 'old-crown',
+        location_id: 'branch-1',
+        patient_id: patient.id,
+        teeth: [16],
+        description: 'Crown',
+        cost: 200_000,
+        date: '2026-11-01',
+        created_at: '2026-11-01T09:00:00Z'
+      },
+      {
+        id: 'today-scaling',
+        location_id: 'branch-1',
+        patient_id: patient.id,
+        doctor_id: 'doc-1',
+        doctor_name: 'Dr. Thiri',
+        teeth: [11],
+        description: 'Scaling',
+        cost: 50_000,
+        date: '2026-12-19',
+        created_at: '2026-12-19T09:00:00Z'
+      }
+    ];
+    const snapshot = hydratePaymentReceiptSnapshotTreatments({
+      snapshot: buildLegacyPaymentReceiptSnapshot(payment, {
+        appName: 'My Dentist',
+        receiptHeaderTitle: 'My Dentist',
+        receiptInfo: { email: '', phone: '' },
+        currency: 'MMK'
+      }),
+      payment,
+      treatments,
+      payments: [payment]
+    });
+
+    const receipt = renderToStaticMarkup(
+      <Receipt patient={patient} treatments={[]} currency="MMK" receiptSize={receiptSize} paymentReceiptSnapshot={snapshot} onClose={() => {}} />
+    );
+
+    expect(receipt).toContain('Scaling');
+    expect(receipt).toContain('Dr. Thiri');
+    expect(receipt).toContain('50,000Ks');
+    expect(receipt).toContain('Previous Treatment Balance');
+    expect(receipt).toContain('Crown');
+    expect(receipt).toContain('200,000Ks');
+    expect(receipt).not.toContain('No treatment services recorded');
   });
 });

@@ -302,11 +302,7 @@ const Receipt: React.FC<ReceiptProps> = ({
               return (
                 <tr key={index} className="border-b border-gray-200" style={isPrint ? { borderBottom: '1px solid #e5e7eb' } : undefined}>
                   <td className="py-3 px-4 text-sm text-gray-700" style={isPrint ? { padding: '12px 16px' } : undefined}>
-                    {new Date(treatment.date).toLocaleDateString('en-US', {
-                      year: 'numeric',
-                      month: 'short',
-                      day: 'numeric'
-                    })}
+                    {formatShortDate(treatment.date.includes('T') ? treatment.date : `${treatment.date}T00:00:00`)}
                   </td>
                   <td className="py-3 px-4 text-sm text-gray-900 font-medium" style={isPrint ? { padding: '12px 16px' } : undefined}>{treatment.description}</td>
                   <td className="py-3 px-4 text-sm text-gray-700" style={isPrint ? { padding: '12px 16px' } : undefined}>
@@ -442,7 +438,12 @@ const Receipt: React.FC<ReceiptProps> = ({
                 <span style={{ flex: '0 1 auto', minWidth: 0, overflowWrap: 'anywhere', textAlign: 'right', fontWeight: 700 }}>{formatCurrency(pricing.finalCost, effectiveCurrency)}</span>
               </div>
               <div style={{ fontSize: thermalSmallFontSize, color: '#555' }}>
-                {new Date(treatment.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
+                {(() => {
+                  const parsed = new Date(treatment.date.includes('T') ? treatment.date : `${treatment.date}T00:00:00`);
+                  return Number.isNaN(parsed.getTime())
+                    ? treatment.date
+                    : parsed.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+                })()}
                 {treatment.teeth && treatment.teeth.length > 0 ? ` | ${formatTeethWithPosition(treatment.teeth)}` : ''}
               </div>
               {/* Match the A4 Doctor column exactly: always print the line, and
