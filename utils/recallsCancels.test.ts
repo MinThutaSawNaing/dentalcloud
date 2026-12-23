@@ -90,4 +90,28 @@ describe('recalls and cancels dashboard lists', () => {
     expect(rows.cancelled[0].category).toBe('Needs Follow-up');
     expect(rows.completedLater[0]).toMatchObject({ category: 'Completed Later', completedLaterDate: '2026-06-30' });
   });
+
+  it('fills late no-show contact, last visit, address, and remark from the right records', () => {
+    const rows = buildRecallsCancelsExportRows([
+      appointment({
+        id: 'late-patient', patient_id: 'p1', patient_name: 'Aye Aye',
+        date: '2026-06-20', doctor_name: 'Dr. Smith',
+        notes: 'Clinical Focus: Review\nNotes: Call before visit',
+        guest_notes: 'Prefers mornings'
+      }),
+      appointment({ id: 'late-lead', guest_name: 'Lead', guest_phone: '0999', guest_notes: 'Call again', date: '2026-06-21' })
+    ], '2026-06-27', [{
+      id: 'p1', location_id: 'loc-1', name: 'Aye Aye', email: '', phone: '091234',
+      address: 'No. 1', township: 'Bahan', city: 'Yangon', balance: 0, loyalty_points: 0
+    }], { p1: '2026-06-15' });
+
+    expect(rows.late.find(row => row.patient === 'Aye Aye')).toMatchObject({
+      date: '2026-06-20', lastVisitedDate: '2026-06-15', phone: '091234',
+      address: 'No. 1, Bahan, Yangon', doctor: 'Dr. Smith',
+      remark: 'Clinical Focus: Review\nCall before visit\nPrefers mornings'
+    });
+    expect(rows.late.find(row => row.patient === 'Lead')).toMatchObject({
+      lastVisitedDate: '', phone: '0999', address: '', remark: 'Call again'
+    });
+  });
 });

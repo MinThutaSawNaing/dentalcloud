@@ -49,6 +49,8 @@ const applyColumnFormatting = (
 export const EXCEL_HEADER_ROW_HEIGHT_POINTS = 20;
 export const RECALLS_CANCELS_EXCEL_HEADERS = ['Date', 'Time', 'Patient', 'Type', 'Phone', 'Source', 'Appt.', 'Doctor', 'Focus', 'Notes', 'Status', 'Done date'] as const;
 export const RECALLS_CANCELS_EXCEL_COLUMN_WIDTHS = [14, 10, 26, 16, 18, 18, 20, 22, 30, 38, 18, 16] as const;
+export const LATE_NO_SHOW_EXCEL_HEADERS = ['Recall Date (TCA Date)', 'Last Visited Date', 'Pt Name', 'Phone', 'Address', 'Dentist', 'Remark'] as const;
+export const LATE_NO_SHOW_EXCEL_COLUMN_WIDTHS = [24, 20, 28, 20, 48, 24, 54] as const;
 
 interface WorksheetLayoutOptions {
   compactHeader?: boolean;
@@ -225,10 +227,12 @@ export const exportAppointmentsToExcel = async (appointments: Appointment[]) => 
 export const exportRecallsCancelsToExcel = async (
   appointments: Appointment[],
   todayKey: string,
-  locationName: string
+  locationName: string,
+  patients: Patient[] = [],
+  lastVisits: Record<string, string | null> = {}
 ) => {
   const XLSX = await import('xlsx');
-  const sections = buildRecallsCancelsExportRows(appointments, todayKey);
+  const sections = buildRecallsCancelsExportRows(appointments, todayKey, patients, lastVisits);
   const workbook = XLSX.utils.book_new();
   const generatedAt = new Date().toLocaleString();
   const total = sections.recalls.length + sections.late.length + sections.cancelled.length + sections.noShow.length + sections.rescheduled.length + sections.completedLater.length;
@@ -285,7 +289,21 @@ export const exportRecallsCancelsToExcel = async (
   };
 
   appendSectionSheet('Upcoming Recalls', sections.recalls);
-  appendSectionSheet('Late-No-show', sections.late);
+  const lateRows = sections.late.map(row => ({
+    'Recall Date (TCA Date)': row.date,
+    'Last Visited Date': row.lastVisitedDate,
+    'Pt Name': row.patient,
+    Phone: row.phone,
+    Address: row.address,
+    Dentist: row.doctor,
+    Remark: row.remark
+  }));
+  const lateSheet = XLSX.utils.json_to_sheet(lateRows, { header: [...LATE_NO_SHOW_EXCEL_HEADERS] });
+  lateSheet['!cols'] = LATE_NO_SHOW_EXCEL_COLUMN_WIDTHS.map(wch => ({ wch }));
+  lateSheet['!rows'] = [{ hpt: EXCEL_HEADER_ROW_HEIGHT_POINTS }];
+  lateSheet['!autofilter'] = { ref: `A1:G${Math.max(lateRows.length + 1, 1)}` };
+  lateSheet['!freeze'] = { xSplit: 0, ySplit: 1, topLeftCell: 'A2', activePane: 'bottomLeft', state: 'frozen' };
+  XLSX.utils.book_append_sheet(workbook, lateSheet, 'Late-No-show');
   appendSectionSheet('Cancelled - Follow-up', sections.cancelled);
   appendSectionSheet('Cancelled - No Show', sections.noShow);
   appendSectionSheet('Cancelled - Rescheduled', sections.rescheduled);

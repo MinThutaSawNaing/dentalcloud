@@ -285,12 +285,19 @@ const DashboardView: React.FC<DashboardViewProps> = ({
     if (exportingRecallsCancels || recallsCancelsTotal === 0) return;
     setExportingRecallsCancels(true);
     try {
+      const latePatientIds = Array.from(new Set(recallsCancelsLists.late.map(appointment => appointment.patient_id).filter((id): id is string => Boolean(id))));
+      const lastVisits = latePatientIds.length > 0
+        ? await (await import('../services/api')).api.patients.getLastVisits(
+            selectedLocationId === allBranchesValue ? undefined : selectedLocationId,
+            latePatientIds
+          )
+        : {};
       if (format === 'pdf') {
         const { exportRecallsCancelsToPDF } = await import('../utils/pdfExport');
-        exportRecallsCancelsToPDF(recallAppointments, todayKey, selectedLocationName);
+        exportRecallsCancelsToPDF(recallAppointments, todayKey, selectedLocationName, recallPatients, lastVisits);
       } else {
         const { exportRecallsCancelsToExcel } = await import('../utils/excelExport');
-        await exportRecallsCancelsToExcel(recallAppointments, todayKey, selectedLocationName);
+        await exportRecallsCancelsToExcel(recallAppointments, todayKey, selectedLocationName, recallPatients, lastVisits);
       }
     } catch (error) {
       console.error(`Failed to export Recalls & Cancels as ${format}:`, error);

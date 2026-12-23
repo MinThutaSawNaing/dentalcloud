@@ -13,6 +13,8 @@ import { buildPatientReportPdfData } from './patientReportExport';
 export const RECALLS_CANCELS_PDF_TABLE_WIDTH = 252;
 export const RECALLS_CANCELS_PDF_COLUMN_WIDTHS = [16, 12, 23, 18, 17, 17, 21, 22, 30, 36, 20, 20] as const;
 export const RECALLS_CANCELS_PDF_HEADERS = ['Date', 'Time', 'Patient', 'Type', 'Phone', 'Source', 'Appt.', 'Doctor', 'Focus', 'Notes', 'Status', 'Done date'] as const;
+export const LATE_NO_SHOW_PDF_HEADERS = ['Recall Date\n(TCA Date)', 'Last Visited\nDate', 'Pt Name', 'Phone', 'Address', 'Dentist', 'Remark'] as const;
+export const LATE_NO_SHOW_PDF_COLUMN_WIDTHS = [28, 26, 38, 28, 54, 30, 48] as const;
 
 // Add type declaration for jsPDF with autoTable
 declare module 'jspdf' {
@@ -352,9 +354,11 @@ export const exportAppointmentsToPDF = (appointments: Appointment[]) => {
 export const exportRecallsCancelsToPDF = (
   appointments: Appointment[],
   todayKey: string,
-  locationName: string
+  locationName: string,
+  patients: Patient[] = [],
+  lastVisits: Record<string, string | null> = {}
 ) => {
-  const sections = buildRecallsCancelsExportRows(appointments, todayKey);
+  const sections = buildRecallsCancelsExportRows(appointments, todayKey, patients, lastVisits);
   const total = sections.recalls.length + sections.late.length + sections.cancelled.length + sections.noShow.length + sections.rescheduled.length + sections.completedLater.length;
   const doc = new jsPDF('l', 'mm', 'a4');
 
@@ -386,6 +390,15 @@ export const exportRecallsCancelsToPDF = (
     row.cancellationOutcome ? row.cancellationOutcome.replaceAll('_', ' ') : '-',
     row.completedLaterDate || '-'
   ]);
+  const lateTableBody = (rows: RecallsCancelsExportRow[]) => rows.map(row => [
+    row.date || '-',
+    row.lastVisitedDate || '-',
+    row.patient,
+    row.phone || '-',
+    row.address || '-',
+    row.doctor,
+    row.remark || '-'
+  ]);
   const sectionDefinitions: Array<{
     title: string;
     rows: RecallsCancelsExportRow[];
@@ -401,6 +414,7 @@ export const exportRecallsCancelsToPDF = (
 
   let startY = 47;
   sectionDefinitions.forEach((section, index) => {
+    const isLateSection = section.title === 'Late / No-show';
     if (index > 0 && startY > 165) {
       doc.addPage();
       startY = 18;
@@ -411,8 +425,10 @@ export const exportRecallsCancelsToPDF = (
     doc.text(`${section.title} (${section.rows.length})`, 14, startY);
     autoTable(doc, {
       startY: startY + 4,
-      head: tableHeaders,
-      body: section.rows.length > 0 ? tableBody(section.rows) : [['No records', '', '', '', '', '', '', '', '', '', '', '']],
+      head: isLateSection ? [[...LATE_NO_SHOW_PDF_HEADERS]] : tableHeaders,
+      body: section.rows.length > 0
+        ? (isLateSection ? lateTableBody(section.rows) : tableBody(section.rows))
+        : [isLateSection ? ['No records', '', '', '', '', '', ''] : ['No records', '', '', '', '', '', '', '', '', '', '', '']],
       theme: 'grid',
       headStyles: {
         fillColor: section.color,
@@ -425,14 +441,10 @@ export const exportRecallsCancelsToPDF = (
       bodyStyles: { fontSize: 7, textColor: [51, 65, 85], cellPadding: 2, overflow: 'linebreak' },
       alternateRowStyles: { fillColor: [248, 250, 252] },
       margin: { left: 14, right: 14, bottom: 18 },
-      columnStyles: {
-        0: { cellWidth: RECALLS_CANCELS_PDF_COLUMN_WIDTHS[0] }, 1: { cellWidth: RECALLS_CANCELS_PDF_COLUMN_WIDTHS[1] },
-        2: { cellWidth: RECALLS_CANCELS_PDF_COLUMN_WIDTHS[2] }, 3: { cellWidth: RECALLS_CANCELS_PDF_COLUMN_WIDTHS[3] },
-        4: { cellWidth: RECALLS_CANCELS_PDF_COLUMN_WIDTHS[4] }, 5: { cellWidth: RECALLS_CANCELS_PDF_COLUMN_WIDTHS[5] },
-        6: { cellWidth: RECALLS_CANCELS_PDF_COLUMN_WIDTHS[6] }, 7: { cellWidth: RECALLS_CANCELS_PDF_COLUMN_WIDTHS[7] },
-        8: { cellWidth: RECALLS_CANCELS_PDF_COLUMN_WIDTHS[8] }, 9: { cellWidth: RECALLS_CANCELS_PDF_COLUMN_WIDTHS[9] },
-        10: { cellWidth: RECALLS_CANCELS_PDF_COLUMN_WIDTHS[10] }, 11: { cellWidth: RECALLS_CANCELS_PDF_COLUMN_WIDTHS[11] }
-      }
+      columnStyles: Object.fromEntries(
+        (isLateSection ? LATE_NO_SHOW_PDF_COLUMN_WIDTHS : RECALLS_CANCELS_PDF_COLUMN_WIDTHS)
+          .map((cellWidth, columnIndex) => [columnIndex, { cellWidth }])
+      )
     });
     startY = (doc as any).lastAutoTable.finalY + 10;
   });

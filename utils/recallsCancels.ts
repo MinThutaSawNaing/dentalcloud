@@ -1,4 +1,4 @@
-import type { Appointment, CancellationOutcome } from '../types';
+import type { Appointment, CancellationOutcome, Patient } from '../types';
 import { parseAppointmentClinicalFocus } from './appointmentClinicalFocus';
 import { formatDoctorName } from './doctorName';
 
@@ -23,6 +23,9 @@ export interface RecallsCancelsExportRow {
   notes: string;
   cancellationOutcome: CancellationOutcome | null;
   completedLaterDate: string;
+  lastVisitedDate: string;
+  address: string;
+  remark: string;
 }
 
 const sortNewestFirst = (appointments: Appointment[]) => appointments
@@ -41,8 +44,20 @@ export const buildRecallsCancelsLists = (appointments: Appointment[], todayKey: 
   completedLater: sortNewestFirst(appointments.filter(appointment => appointment.status === 'Cancelled' && appointment.cancellation_outcome === 'COMPLETED_LATER'))
 });
 
-const toExportRow = (appointment: Appointment, category: RecallsCancelsCategory, completedAppointmentDates: Map<string, string>): RecallsCancelsExportRow => {
+const toExportRow = (
+  appointment: Appointment,
+  category: RecallsCancelsCategory,
+  completedAppointmentDates: Map<string, string>,
+  patientsById: Map<string, Patient>,
+  lastVisits: Record<string, string | null>
+): RecallsCancelsExportRow => {
   const { clinicalFocus, notes } = parseAppointmentClinicalFocus(appointment.notes);
+  const patient = appointment.patient_id ? patientsById.get(appointment.patient_id) : undefined;
+  const remark = [
+    clinicalFocus ? `Clinical Focus: ${clinicalFocus}` : '',
+    notes,
+    appointment.guest_notes?.trim() || ''
+  ].filter(Boolean).join('\n');
 
   return {
     category,
@@ -50,7 +65,7 @@ const toExportRow = (appointment: Appointment, category: RecallsCancelsCategory,
     time: appointment.time || '',
     patient: appointmentPatientName(appointment),
     patientType: appointment.patient_id ? 'Registered Patient' : 'Lead',
-    phone: appointment.guest_phone || '',
+    phone: patient?.phone || appointment.guest_phone || '',
     source: appointment.patient_id ? 'Registered Patient' : appointment.guest_source || 'Lead',
     appointmentType: appointment.type || 'Checkup',
     doctor: formatDoctorName(appointment.doctor_name, 'N/A'),
@@ -59,22 +74,31 @@ const toExportRow = (appointment: Appointment, category: RecallsCancelsCategory,
     cancellationOutcome: appointment.cancellation_outcome || null,
     completedLaterDate: appointment.completed_later_appointment_id
       ? completedAppointmentDates.get(appointment.completed_later_appointment_id) || ''
-      : ''
+      : '',
+    lastVisitedDate: appointment.patient_id ? lastVisits[appointment.patient_id] || '' : '',
+    address: patient ? [patient.address, patient.township, patient.city].filter(Boolean).join(', ') : '',
+    remark
   };
 };
 
-export const buildRecallsCancelsExportRows = (appointments: Appointment[], todayKey: string) => {
+export const buildRecallsCancelsExportRows = (
+  appointments: Appointment[],
+  todayKey: string,
+  patients: Patient[] = [],
+  lastVisits: Record<string, string | null> = {}
+) => {
   const lists = buildRecallsCancelsLists(appointments, todayKey);
+  const patientsById = new Map(patients.map(patient => [patient.id, patient]));
   const completedAppointmentDates = new Map(
     appointments.filter(appointment => appointment.status === 'Completed').map(appointment => [appointment.id, appointment.date])
   );
 
   return {
-    recalls: lists.recalls.map(appointment => toExportRow(appointment, 'Upcoming Recall', completedAppointmentDates)),
-    late: lists.late.map(appointment => toExportRow(appointment, 'Late / No-show', completedAppointmentDates)),
-    cancelled: lists.cancelled.map(appointment => toExportRow(appointment, 'Needs Follow-up', completedAppointmentDates)),
-    noShow: lists.noShow.map(appointment => toExportRow(appointment, 'No Show', completedAppointmentDates)),
-    rescheduled: lists.rescheduled.map(appointment => toExportRow(appointment, 'Rescheduled', completedAppointmentDates)),
-    completedLater: lists.completedLater.map(appointment => toExportRow(appointment, 'Completed Later', completedAppointmentDates))
+    recalls: lists.recalls.map(appointment => toExportRow(appointment, 'Upcoming Recall', completedAppointmentDates, patientsById, lastVisits)),
+    late: lists.late.map(appointment => toExportRow(appointment, 'Late / No-show', completedAppointmentDates, patientsById, lastVisits)),
+    cancelled: lists.cancelled.map(appointment => toExportRow(appointment, 'Needs Follow-up', completedAppointmentDates, patientsById, lastVisits)),
+    noShow: lists.noShow.map(appointment => toExportRow(appointment, 'No Show', completedAppointmentDates, patientsById, lastVisits)),
+    rescheduled: lists.rescheduled.map(appointment => toExportRow(appointment, 'Rescheduled', completedAppointmentDates, patientsById, lastVisits)),
+    completedLater: lists.completedLater.map(appointment => toExportRow(appointment, 'Completed Later', completedAppointmentDates, patientsById, lastVisits))
   };
 };
