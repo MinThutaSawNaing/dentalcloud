@@ -183,7 +183,16 @@ const normalizePreviousTreatment = (value: any): PaymentReceiptPreviousTreatment
   const id = normalizeString(value.id);
   const date = normalizeString(value.date);
   const description = normalizeString(value.description);
-  return id && date && description ? { id, date, description } : null;
+  if (!id || !date || !description) return null;
+  const doctorId = normalizeString(value.doctorId ?? value.doctor_id);
+  const doctorName = normalizeString(value.doctorName ?? value.doctor_name);
+  return {
+    id,
+    date,
+    description,
+    ...(doctorId ? { doctorId } : {}),
+    ...(doctorName ? { doctorName } : {})
+  };
 };
 
 const calculateOutstandingTreatmentBalances = (params: {
@@ -289,7 +298,17 @@ export const getOutstandingPreviousTreatments = (params: {
 
   return priorTreatments
     .filter((treatment) => (remaining.get(treatment.id) || 0) > 0)
-    .map((treatment) => ({ id: treatment.id, date: treatment.date, description: normalizeString(treatment.description) || 'Treatment' }));
+    .map((treatment) => {
+      const doctorId = normalizeString(treatment.doctor_id);
+      const doctorName = normalizeString(treatment.doctor_name);
+      return {
+        id: treatment.id,
+        date: treatment.date,
+        description: normalizeString(treatment.description) || 'Treatment',
+        ...(doctorId ? { doctorId } : {}),
+        ...(doctorName ? { doctorName } : {})
+      };
+    });
 };
 
 // When collecting payment in Clinical Focus, treatments recorded by a doctor or

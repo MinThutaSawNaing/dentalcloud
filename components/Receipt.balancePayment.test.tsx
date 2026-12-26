@@ -184,4 +184,45 @@ describe('balance payment receipts', () => {
     expect(receipt).toContain('200,000Ks');
     expect(receipt).not.toContain('No treatment services recorded');
   });
+
+  it.each(['A4', 'THERMAL_80MM'] as const)('prints doctor names for brought-forward previous treatments from snapshot or lookup on %s', (receiptSize) => {
+    const snapshot = buildPaymentReceiptSnapshot({
+      patient,
+      amountPaid: 500_000,
+      paymentMethod: 'CASH',
+      paymentDate: '2026-12-20',
+      receiptNumber: 'REC-PREV-DOC-1',
+      balanceBefore: 500_000,
+      balanceAfter: 0,
+      paymentStatus: 'FULL',
+      treatments: [],
+      previousTreatments: [
+        { id: 'old-crown', date: '2026-11-01', description: 'Crown', doctorName: 'Dr. Thiri' },
+        { id: 'old-filling', date: '2026-11-05', description: 'Filling' }
+      ],
+      clinic: {
+        appName: 'My Dentist',
+        receiptHeaderTitle: 'My Dentist',
+        receiptInfo: { email: '', phone: '' },
+        currency: 'MMK'
+      }
+    });
+
+    const receipt = renderToStaticMarkup(
+      <Receipt
+        patient={patient}
+        treatments={[]}
+        currency="MMK"
+        receiptSize={receiptSize}
+        paymentReceiptSnapshot={snapshot}
+        treatmentDoctorLookup={{ 'old-filling': 'Dr. Aung' }}
+        onClose={() => {}}
+      />
+    );
+
+    expect(receipt).toContain('Crown');
+    expect(receipt).toContain('Dr. Thiri');
+    expect(receipt).toContain('Filling');
+    expect(receipt).toContain('Dr. Aung');
+  });
 });

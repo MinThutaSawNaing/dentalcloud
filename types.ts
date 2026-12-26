@@ -289,6 +289,8 @@ export interface PaymentReceiptPreviousTreatment {
   id: string;
   date: string;
   description: string;
+  doctorId?: string | null;
+  doctorName?: string | null;
 }
 
 export interface PaymentReceiptMedicineLine {

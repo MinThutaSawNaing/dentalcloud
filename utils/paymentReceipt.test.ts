@@ -827,4 +827,50 @@ describe('paymentReceipt', () => {
     expect(secondHydrated.treatments).toBeUndefined();
     expect(secondHydrated.previousTreatments).toEqual([{ id: 'crown-1', date: '2026-12-19', description: 'Crown' }]);
   });
+
+  it('preserves doctorId and doctorName on previousTreatments during snapshot normalization and hydration', () => {
+    const treatments = [
+      {
+        id: 'old-crown',
+        location_id: 'branch-1',
+        patient_id: 'patient-1',
+        doctor_id: 'doc-9',
+        doctor_name: 'Dr. Aye',
+        teeth: [16],
+        description: 'Crown',
+        cost: 200_000,
+        date: '2026-11-01',
+        created_at: '2026-11-01T09:00:00Z'
+      }
+    ] as ClinicalRecord[];
+    const payment: PaymentRecord = {
+      id: 'pay-prev-doc',
+      patientId: 'patient-1',
+      patient_name: 'Aye Aye',
+      amount: 200_000,
+      date: '2026-12-19',
+      createdAt: '2026-12-19T10:00:00Z',
+      type: 'FULL',
+      balanceBefore: 200_000,
+      remainingBalance: 0,
+      paymentMethod: 'CASH',
+      receiptNumber: 'REC-PREV-DOC'
+    };
+
+    const hydrated = hydratePaymentReceiptSnapshotTreatments({
+      snapshot: buildLegacyPaymentReceiptSnapshot(payment, clinic),
+      payment,
+      treatments,
+      payments: [payment]
+    });
+
+    expect(hydrated.previousTreatments).toEqual([
+      { id: 'old-crown', date: '2026-11-01', description: 'Crown', doctorId: 'doc-9', doctorName: 'Dr. Aye' }
+    ]);
+
+    const normalized = normalizePaymentReceiptSnapshot(hydrated);
+    expect(normalized?.previousTreatments).toEqual([
+      { id: 'old-crown', date: '2026-11-01', description: 'Crown', doctorId: 'doc-9', doctorName: 'Dr. Aye' }
+    ]);
+  });
 });

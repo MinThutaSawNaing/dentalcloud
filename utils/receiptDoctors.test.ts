@@ -113,4 +113,18 @@ describe('receiptDoctors', () => {
     expect(buildTreatmentDoctorLookup()).toEqual({});
     expect(buildTreatmentDoctorLookup([treatment({})], [])).toEqual({});
   });
+
+  it('resolves doctor_id against the clinic doctors list when doctor_name is absent', () => {
+    expect(buildTreatmentDoctorLookup(
+      [treatment({ id: 'tr-1', doctor_id: 'doc-1' })],
+      [appointment({ id: 'apt-1', doctor_id: 'doc-2', doctor_name: 'Dr. Appointment' })],
+      [{ id: 'doc-1', name: 'Dr. Thiri' }, { id: 'doc-2', name: 'Dr. Appointment' }]
+    )).toEqual({ 'tr-1': 'Thiri' });
+
+    expect(buildTreatmentDoctorLookup(
+      [treatment({ id: 'tr-1', appointment_id: 'apt-1' })],
+      [appointment({ id: 'apt-1', doctor_id: 'doc-2' })],
+      [{ id: 'doc-2', name: 'Aung Kyaw' }]
+    )).toEqual({ 'tr-1': 'Aung Kyaw' });
+  });
 });

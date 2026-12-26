@@ -178,7 +178,14 @@ const Receipt: React.FC<ReceiptProps> = ({
     ? Math.max(0, Math.round((paymentSnapshot.payment.balanceBefore - grandTotal) * 100) / 100)
     : 0;
   const previousTreatmentReferences = previousTreatmentBalance > 0
-    ? paymentSnapshot?.previousTreatments || []
+    ? (paymentSnapshot?.previousTreatments || []).map((treatment) => ({
+        ...treatment,
+        doctorName: resolveReceiptTreatmentDoctorName({
+          snapshotDoctorName: treatment.doctorName,
+          liveDoctorName: liveDoctorNameByTreatmentId[String(treatment.id)],
+          lookupDoctorName: treatmentDoctorLookup[String(treatment.id)]
+        })
+      }))
     : [];
   const previousBalanceLabel = previousTreatmentReferences.length > 0
     ? 'Previous Treatment Balance'
@@ -338,6 +345,7 @@ const Receipt: React.FC<ReceiptProps> = ({
                   {previousTreatmentReferences.map((treatment) => (
                     <div key={treatment.id} className="mt-1 text-xs font-normal text-gray-600">
                       {treatment.description} · {formatShortDate(treatment.date.includes('T') ? treatment.date : `${treatment.date}T00:00:00`)}
+                      {treatment.doctorName ? ` · ${formatDoctorName(treatment.doctorName)}` : ''}
                     </div>
                   ))}
                 </td>
@@ -466,6 +474,7 @@ const Receipt: React.FC<ReceiptProps> = ({
         {previousTreatmentReferences.map((treatment) => (
           <div key={treatment.id} style={{ fontSize: thermalSmallFontSize, paddingLeft: '5px', overflowWrap: 'anywhere' }}>
             {treatment.description} ({formatShortDate(treatment.date.includes('T') ? treatment.date : `${treatment.date}T00:00:00`)})
+            {treatment.doctorName ? ` · ${formatDoctorName(treatment.doctorName)}` : ''}
           </div>
         ))}
         </>

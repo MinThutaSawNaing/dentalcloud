@@ -701,9 +701,11 @@ const App: React.FC = () => {
   const [settingsReceiptIdentityLoading, setSettingsReceiptIdentityLoading] = useState(false);
   const receiptIdentityRequestRef = useRef(0);
   const [selectedTreatmentsForReceipt, setSelectedTreatmentsForReceipt] = useState<ClinicalRecord[]>([]);
-  // Clinical rows loaded on demand so reprints of pre-doctor snapshots can still
-  // name the treating doctor when no record collection in memory covers them.
+  // Clinical rows and historical appointments loaded on demand so reprints of
+  // pre-doctor snapshots or brought-forward items can still name the treating
+  // doctor when no in-memory collection covers them.
   const [receiptDoctorSourceTreatments, setReceiptDoctorSourceTreatments] = useState<ClinicalRecord[]>([]);
+  const [receiptDoctorSourceAppointments, setReceiptDoctorSourceAppointments] = useState<Appointment[]>([]);
   const receiptDoctorSourceRequestRef = useRef(0);
   const [selectedMedicineSalesForReceipt, setSelectedMedicineSalesForReceipt] = useState<MedicineSale[]>([]);
   const [currency, setCurrency] = useState<'USD' | 'MMK'>('USD');
@@ -1240,6 +1242,17 @@ const App: React.FC = () => {
   const receiptTreatmentDoctorLookup = useMemo((): Record<string, string> => {
     if (!showReceipt || !receiptDoctorLookupPatientId) return {};
 
+    const snapshotTreatments = [
+      ...(activePaymentReceiptSnapshot?.treatments || []),
+      ...(activePaymentReceiptSnapshot?.previousTreatments || [])
+    ].map((line) => ({
+      id: line.id,
+      patient_id: receiptDoctorLookupPatientId,
+      date: line.date,
+      doctor_id: line.doctorId || undefined,
+      doctor_name: line.doctorName || undefined
+    }));
+
     const patientTreatments = [
       ...treatmentHistory,
       ...globalRecords,
@@ -1248,7 +1261,8 @@ const App: React.FC = () => {
       ...auditRecords,
       ...latestTreatmentBatch,
       ...selectedTreatmentsForReceipt,
-      ...receiptDoctorSourceTreatments
+      ...receiptDoctorSourceTreatments,
+      ...snapshotTreatments
     ].filter((treatment) => treatment?.patient_id === receiptDoctorLookupPatientId);
 
     const patientAppointments = [
@@ -1256,13 +1270,16 @@ const App: React.FC = () => {
       ...appointmentPageAppointments,
       ...dashboardAppointments,
       ...assistantAppointments,
-      ...auditAppointments
+      ...auditAppointments,
+      ...receiptDoctorSourceAppointments
     ].filter((appointment) => appointment?.patient_id === receiptDoctorLookupPatientId);
 
-    return buildTreatmentDoctorLookup(patientTreatments, patientAppointments);
+    return buildTreatmentDoctorLookup(patientTreatments, patientAppointments, doctors);
   }, [
     showReceipt,
     receiptDoctorLookupPatientId,
+    activePaymentReceiptSnapshot,
+    doctors,
     treatmentHistory,
     globalRecords,
     dashboardRecords,
@@ -1271,6 +1288,7 @@ const App: React.FC = () => {
     latestTreatmentBatch,
     selectedTreatmentsForReceipt,
     receiptDoctorSourceTreatments,
+    receiptDoctorSourceAppointments,
     appointments,
     appointmentPageAppointments,
     dashboardAppointments,
@@ -3625,6 +3643,7 @@ const App: React.FC = () => {
     setSelectedTreatmentsForReceipt([]);
     setSelectedMedicineSalesForReceipt([]);
     setReceiptDoctorSourceTreatments([]);
+    setReceiptDoctorSourceAppointments([]);
   };
 
   const buildReceiptClinicContext = (identity: BranchReceiptIdentity) => ({
@@ -3639,7 +3658,11 @@ const App: React.FC = () => {
 
   const resolvePaymentReceiptSnapshotForViewer = async (
     payment: PaymentRecord
-  ): Promise<{ snapshot: PaymentReceiptSnapshot; sourceTreatments: ClinicalRecord[] }> => {
+  ): Promise<{
+    snapshot: PaymentReceiptSnapshot;
+    sourceTreatments: ClinicalRecord[];
+    sourceAppointments: Appointment[];
+  }> => {
     const baseSnapshot = payment.receiptSnapshot
       ? payment.receiptSnapshot
       : buildLegacyPaymentReceiptSnapshot(
@@ -3647,54 +3670,116 @@ const App: React.FC = () => {
           buildReceiptClinicContext(await getReceiptIdentityForLocation(payment.location_id || ''))
         );
 
-    if (!paymentReceiptSnapshotNeedsTreatmentHydration(baseSnapshot)) {
-      return { snapshot: baseSnapshot, sourceTreatments: [] };
-    }
+    const needsHydration = paymentReceiptSnapshotNeedsTreatmentHydration(baseSnapshot);
+    const getSnapshotLines = (snapshot: PaymentReceiptSnapshot) => [
+      ...(snapshot.treatments || []),
+      ...(snapshot.previousTreatments || [])
+    ];
+    const hasMissingSnapshotDoctor = (snapshot: PaymentReceiptSnapshot) =>
+      getSnapshotLines(snapshot).some((treatment) => !treatment.doctorName);
 
     const useLoadedSelectedPatientTreatments =
       selectedPatient?.id === payment.patientId && !treatmentHistoryLoading && !patientTreatmentError;
     const useLoadedSelectedPatientPayments =
       selectedPatient?.id === payment.patientId && !patientPaymentHistoryLoading && !patientPaymentHistoryError;
 
-    const [resolvedTreatments, resolvedPayments] = await Promise.all([
-      useLoadedSelectedPatientTreatments
-        ? Promise.resolve(treatmentHistory)
-        : api.treatments.getHistory(payment.patientId, { includeCommissionEntries: false })
-            .catch((error) => {
-              console.warn('Treatment history could not be loaded for receipt reprint:', error);
-              return [] as ClinicalRecord[];
-            }),
-      useLoadedSelectedPatientPayments
-        ? Promise.resolve(patientPaymentRecords)
-        : api.finance.getPayments(undefined, { patientId: payment.patientId, includeCorrections: false, includeEnrichment: false })
-            .catch((error) => {
-              console.warn('Payment history could not be loaded for receipt reprint:', error);
-              return [] as PaymentRecord[];
-            })
-    ]);
+    let resolvedTreatments: ClinicalRecord[] = [];
+    let resolvedSnapshot = baseSnapshot;
 
-    return {
-      snapshot: hydratePaymentReceiptSnapshotTreatments({
+    if (needsHydration) {
+      const [loadedTreatments, resolvedPayments] = await Promise.all([
+        useLoadedSelectedPatientTreatments
+          ? Promise.resolve(treatmentHistory)
+          : api.treatments.getHistory(payment.patientId, { includeCommissionEntries: false })
+              .catch((error) => {
+                console.warn('Treatment history could not be loaded for receipt reprint:', error);
+                return [] as ClinicalRecord[];
+              }),
+        useLoadedSelectedPatientPayments
+          ? Promise.resolve(patientPaymentRecords)
+          : api.finance.getPayments(undefined, { patientId: payment.patientId, includeCorrections: false, includeEnrichment: false })
+              .catch((error) => {
+                console.warn('Payment history could not be loaded for receipt reprint:', error);
+                return [] as PaymentRecord[];
+              })
+      ]);
+      resolvedTreatments = loadedTreatments;
+      resolvedSnapshot = hydratePaymentReceiptSnapshotTreatments({
         snapshot: baseSnapshot,
         payment,
         treatments: resolvedTreatments,
         payments: resolvedPayments
-      }),
-      sourceTreatments: resolvedTreatments
+      });
+    } else if (hasMissingSnapshotDoctor(baseSnapshot)) {
+      resolvedTreatments = useLoadedSelectedPatientTreatments
+        ? treatmentHistory
+        : await api.treatments.getHistory(payment.patientId, { includeCommissionEntries: false })
+            .catch((error) => {
+              console.warn('Receipt treating doctor could not be resolved:', error);
+              return [] as ClinicalRecord[];
+            });
+    }
+
+    let sourceAppointments: Appointment[] = [];
+    if (hasMissingSnapshotDoctor(resolvedSnapshot)) {
+      const lookupAfterTreatments = buildTreatmentDoctorLookup(
+        [
+          ...resolvedTreatments,
+          ...getSnapshotLines(resolvedSnapshot).map((line) => ({
+            id: line.id,
+            patient_id: payment.patientId,
+            date: line.date,
+            doctor_id: line.doctorId || undefined,
+            doctor_name: line.doctorName || undefined
+          }))
+        ],
+        [
+          ...appointments,
+          ...appointmentPageAppointments,
+          ...dashboardAppointments,
+          ...assistantAppointments,
+          ...auditAppointments
+        ].filter((appointment) => appointment?.patient_id === payment.patientId),
+        doctors
+      );
+      const stillMissingDoctor = getSnapshotLines(resolvedSnapshot).some(
+        (line) => !line.doctorName && !lookupAfterTreatments[String(line.id)]
+      );
+      if (stillMissingDoctor) {
+        sourceAppointments = await api.appointments
+          .getAll(undefined, { patientId: payment.patientId })
+          .catch((error) => {
+            console.warn('Patient appointments could not be loaded for receipt reprint:', error);
+            return [] as Appointment[];
+          });
+      }
+    }
+
+    return {
+      snapshot: resolvedSnapshot,
+      sourceTreatments: resolvedTreatments,
+      sourceAppointments
     };
   };
 
   const handleOpenStoredPaymentReceipt = async (payment: PaymentRecord) => {
+    const doctorRequestId = receiptDoctorSourceRequestRef.current + 1;
+    receiptDoctorSourceRequestRef.current = doctorRequestId;
+
     let snapshot: PaymentReceiptSnapshot;
     let sourceTreatments: ClinicalRecord[] = [];
+    let sourceAppointments: Appointment[] = [];
     try {
       const resolved = await resolvePaymentReceiptSnapshotForViewer(payment);
       snapshot = resolved.snapshot;
       sourceTreatments = resolved.sourceTreatments;
+      sourceAppointments = resolved.sourceAppointments;
     } catch (error: any) {
       setToast({ message: error?.message || 'Receipt identity could not be loaded.', type: 'error', show: true });
       return;
     }
+    if (receiptDoctorSourceRequestRef.current !== doctorRequestId) return;
+
     const matchedPatient = patients.find((patient) => patient.id === payment.patientId);
 
     setReceiptViewerPatient(
@@ -3715,27 +3800,9 @@ const App: React.FC = () => {
     setSelectedMedicineSalesForReceipt([]);
     setLastPaymentAmount(payment.amount);
     setLastPaymentRecord(payment);
-    setShowReceipt(true);
-
-    // Snapshots written before receipts stored the treating doctor carry no name.
-    // Load this patient's clinical rows in the background so the reprint can still
-    // attribute each line; the receipt opens immediately either way.
-    const missingSnapshotDoctor = (snapshot.treatments || []).some((treatment) => !treatment.doctorName);
-    const doctorRequestId = receiptDoctorSourceRequestRef.current + 1;
-    receiptDoctorSourceRequestRef.current = doctorRequestId;
     setReceiptDoctorSourceTreatments(sourceTreatments);
-    if (missingSnapshotDoctor && sourceTreatments.length === 0) {
-      void api.treatments
-        .getHistory(payment.patientId, { includeCommissionEntries: false })
-        .then((records) => {
-          if (receiptDoctorSourceRequestRef.current === doctorRequestId) {
-            setReceiptDoctorSourceTreatments(records || []);
-          }
-        })
-        .catch((error) => {
-          console.warn('Receipt treating doctor could not be resolved:', error);
-        });
-    }
+    setReceiptDoctorSourceAppointments(sourceAppointments);
+    setShowReceipt(true);
   };
 
   const openPaymentModalWithCategory = (category: 'NEW' | 'RETURNING' | null, explicitServiceFeeAmount?: number) => {
@@ -5177,7 +5244,7 @@ const App: React.FC = () => {
 
   const handleReceiptPromptYes = () => {
     if (!lastPaymentRecord) return;
-    void resolvePaymentReceiptSnapshotForViewer(lastPaymentRecord).then(({ snapshot, sourceTreatments }) => {
+    void resolvePaymentReceiptSnapshotForViewer(lastPaymentRecord).then(({ snapshot, sourceTreatments, sourceAppointments }) => {
       setShowReceiptPrompt(false);
       setReceiptViewerPatient(
         selectedPatient || {
@@ -5196,6 +5263,7 @@ const App: React.FC = () => {
       setSelectedTreatmentsForReceipt([]);
       setSelectedMedicineSalesForReceipt([]);
       setReceiptDoctorSourceTreatments(sourceTreatments);
+      setReceiptDoctorSourceAppointments(sourceAppointments);
       setShowReceipt(true);
     }).catch((error: any) => {
       setToast({ message: error?.message || 'Receipt identity could not be loaded.', type: 'error', show: true });

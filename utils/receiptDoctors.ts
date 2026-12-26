@@ -1,4 +1,4 @@
-import type { Appointment, ClinicalRecord } from '../types';
+import type { Appointment, ClinicalRecord, Doctor } from '../types';
 import { normalizeDoctorName } from './doctorName';
 
 /**
@@ -23,16 +23,28 @@ export const resolveReceiptTreatmentDoctorName = (
 type DoctorLookupTreatment = Pick<ClinicalRecord, 'id'> &
   Partial<Pick<ClinicalRecord, 'doctor_id' | 'doctor_name' | 'patient_id' | 'date' | 'appointment_id'>>;
 
+type DoctorLookupEntry = Pick<Doctor, 'id' | 'name'>;
+
 /**
  * Builds a treatment-id -> doctor-name map for views that only hold a payment
  * snapshot, where the stored lines may predate doctor capture. A treatment
  * without its own doctor falls back to the appointment it came from, matched by
- * appointment id first and by patient + date second.
+ * appointment id first and by patient + date second. When a row carries only
+ * doctor_id (e.g. a query that skipped the doctors join), the clinic doctors
+ * list resolves the name.
  */
 export const buildTreatmentDoctorLookup = (
   treatments: DoctorLookupTreatment[] = [],
-  appointments: Appointment[] = []
+  appointments: Appointment[] = [],
+  doctors: DoctorLookupEntry[] = []
 ): Record<string, string> => {
+  const doctorNamesById = new Map<string, string>();
+  (doctors || []).forEach((doctor) => {
+    if (!doctor?.id) return;
+    const normalized = normalizeDoctorName(doctor.name);
+    if (normalized) doctorNamesById.set(String(doctor.id), normalized);
+  });
+
   const appointmentsById = new Map<string, Appointment>();
   const appointmentsByPatientAndDate = new Map<string, Appointment>();
 
@@ -61,7 +73,9 @@ export const buildTreatmentDoctorLookup = (
     const treatmentId = String(treatment.id);
     if (resolvedFromClinicalRow.has(treatmentId)) return;
 
-    const clinicalDoctorName = normalizeDoctorName(treatment.doctor_name);
+    const clinicalDoctorName =
+      normalizeDoctorName(treatment.doctor_name)
+      || (treatment.doctor_id ? doctorNamesById.get(String(treatment.doctor_id)) || '' : '');
     if (clinicalDoctorName) {
       lookup[treatmentId] = clinicalDoctorName;
       resolvedFromClinicalRow.add(treatmentId);
@@ -74,9 +88,10 @@ export const buildTreatmentDoctorLookup = (
     const sameDayAppointment = !linkedAppointment && treatment.patient_id && treatment.date
       ? appointmentsByPatientAndDate.get(`${treatment.patient_id}|${treatment.date}`)
       : undefined;
-    const appointmentDoctorName = normalizeDoctorName(
-      (linkedAppointment || sameDayAppointment)?.doctor_name
-    );
+    const matchedAppointment = linkedAppointment || sameDayAppointment;
+    const appointmentDoctorName =
+      normalizeDoctorName(matchedAppointment?.doctor_name)
+      || (matchedAppointment?.doctor_id ? doctorNamesById.get(String(matchedAppointment.doctor_id)) || '' : '');
 
     if (appointmentDoctorName && !lookup[treatmentId]) {
       lookup[treatmentId] = appointmentDoctorName;
